@@ -1,0 +1,13 @@
+{
+ "onnx_sha256": "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
+ "rknn_sha256": "2843ded333362216ca244d386c9524cc56a0c19f56d82b3e095c75ff44c5b2a6",
+ "rknn_bytes": 19654316,
+ "target": "rk3588",
+ "toolkit": "2.3.0",
+ "quantization": "none (FP16)",
+ "model_kind": "sface",
+ "input_hw": "112,112",
+ "mean_std": "0/1 (graph normalises for sface; yunet raw BGR 0..255)",
+ "approval_reference": "owner PoC approval 2026-11-27",
+ "utc": "2026-11-27T13:51:16.396539+00:00"
+}

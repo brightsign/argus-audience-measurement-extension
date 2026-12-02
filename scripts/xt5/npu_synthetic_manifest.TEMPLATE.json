@@ -1,0 +1,14 @@
+{
+  "_comment": "TEMPLATE, not usable as is. Every REPLACE_ME must be filled by the operator AFTER an authorised reviewer has recorded (1) model-use approval for the XT5 standalone smoke test covering these two exact SHA-256 hashes and (2) the explicit hardware-test approval. The tool refuses empty, PENDING, UNSIGNED, REPLACE_ME or future-dated approvals. Never fill approved_by / reference / date yourself.",
+  "yunet_rknn": { "path": "/storage/sd/npu_smoke/yunet_2026may_640x384_fp16.rknn", "sha256": "2cac533b048fb89201650bfd6d04d6358a54baa2c313a9c25b51f93147e5034d" },
+  "sface_rknn": { "path": "/storage/sd/npu_smoke/sface_2021dec_fp16.rknn", "sha256": "2843ded333362216ca244d386c9524cc56a0c19f56d82b3e095c75ff44c5b2a6" },
+  "inputs": "/storage/sd/npu_smoke/npu_synthetic_inputs.bin",
+  "inputs_sha256": "REPLACE_ME (contents of npu_synthetic_inputs.sha256 written by scripts/face/make_synthetic_inputs.py)",
+  "report": "/storage/sd/npu_smoke/npu_synth_report.json",
+  "dump": "/storage/sd/npu_smoke/npu_synth_outputs.npz",
+  "npu_core": 2,
+  "repeat": 20,
+  "api_port": 20300,
+  "model_approval": { "approved_by": "REPLACE_ME", "reference": "REPLACE_ME", "date": "REPLACE_ME", "scope": ["xt5_smoke_test_standalone"] },
+  "hardware_approval": { "approved_by": "REPLACE_ME", "reference": "REPLACE_ME", "date": "REPLACE_ME" }
+}

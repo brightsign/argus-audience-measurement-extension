@@ -1,0 +1,17 @@
+{
+  "_comment": "TEMPLATE, not usable as is (STAGE B, real faces). Every REPLACE_ME must be filled by the operator ONLY AFTER (1) an authorised reviewer has recorded model-use approval whose scope includes xt5_realface_evaluation for these exact RKNN hashes, (2) the media/privacy permission (scope xt5_realface_media) naming the media manifest, and (3) the explicit hardware-test approval naming the package, binary, RKNN and inputs hashes. The tool refuses empty, PENDING, UNSIGNED, REPLACE_ME or future-dated approvals and any scope that is missing. Never fill approved_by / reference / date yourself. All data paths must be RAM scratch (/usr/local or /tmp); an sd_storage_approval (scope realface_sd_storage) is the only way to allow the unencrypted VFAT card.",
+  "yunet_rknn": { "path": "/usr/local/npu_smoke_b/yunet_2026may_640x384_fp16.rknn", "sha256": "2cac533b048fb89201650bfd6d04d6358a54baa2c313a9c25b51f93147e5034d" },
+  "sface_rknn": { "path": "/usr/local/npu_smoke_b/sface_2021dec_fp16.rknn", "sha256": "2843ded333362216ca244d386c9524cc56a0c19f56d82b3e095c75ff44c5b2a6" },
+  "inputs": "/usr/local/npu_smoke_b/npu_realface_inputs.bin",
+  "inputs_sha256": "REPLACE_ME (contents of npu_realface_inputs.sha256 written by scripts/face/stage_b_host_run.py)",
+  "media_manifest": "/usr/local/npu_smoke_b/media_manifest.json",
+  "media_manifest_sha256": "REPLACE_ME (sha256 of the completed, authorised media manifest used for the Ubuntu run)",
+  "report": "/usr/local/npu_smoke_b/npu_realface_report.json",
+  "dump": "/usr/local/npu_smoke_b/npu_realface_outputs.npz",
+  "npu_core": 2,
+  "repeat": 5,
+  "api_port": 20300,
+  "model_approval": { "approved_by": "REPLACE_ME", "reference": "REPLACE_ME", "date": "REPLACE_ME", "scope": ["xt5_realface_evaluation"] },
+  "media_approval": { "approved_by": "REPLACE_ME", "reference": "REPLACE_ME", "date": "REPLACE_ME", "scope": ["xt5_realface_media"] },
+  "hardware_approval": { "approved_by": "REPLACE_ME", "reference": "REPLACE_ME", "date": "REPLACE_ME" }
+}

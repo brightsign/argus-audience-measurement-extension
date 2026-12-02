@@ -245,6 +245,123 @@ else()
     message(STATUS "YOLOX ENABLED")
 endif()
 
+# ---- Optional Visual Memory frame storage (libvisualmemory) ----
+# OFF by default for backward compatibility: the audience-measurement product
+# deliberately avoids image retention. When ON, the reusable visualmemory static
+# library is built and linked, and the Argus adapter is compiled in. Runtime
+# storage is STILL gated by config (visual_memory.enabled, default false).
+option(ENABLE_VISUAL_MEMORY "Build and link the Visual Memory frame-storage library" OFF)
+# Stage 2: embeddings + vector search on top of Visual Memory (needs ENABLE_VISUAL_MEMORY=ON).
+option(ENABLE_VISUAL_EMBEDDINGS "Visual Memory Stage 2: RKNN embeddings + vector search" OFF)
+option(ENABLE_SQLITE_VEC "Compile the vendored sqlite-vec (vec0) backend (OFF => BLOB cosine fallback)" ON)
+set(VM_LINK_LIB "")
+if(ENABLE_VISUAL_EMBEDDINGS AND NOT ENABLE_VISUAL_MEMORY)
+    message(FATAL_ERROR "ENABLE_VISUAL_EMBEDDINGS requires ENABLE_VISUAL_MEMORY=ON")
+endif()
+if(ENABLE_VISUAL_MEMORY)
+    add_definitions(-DARGUS_VISUAL_MEMORY=1)
+    set(VISUALMEMORY_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    set(VISUALMEMORY_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    if(ENABLE_VISUAL_EMBEDDINGS)
+        # Build the Stage 2 CLI (vm_embed_demo) so it ships next to attention_demo for on-device demo/benchmarks.
+        set(VISUALMEMORY_BUILD_EXAMPLES ON CACHE BOOL "" FORCE)
+        set(ENABLE_RKNN_EMBEDDINGS ON CACHE BOOL "" FORCE)
+        add_definitions(-DARGUS_VISUAL_EMBEDDINGS=1)
+    endif()
+    add_subdirectory(libs/visual-memory)
+    set(VM_LINK_LIB visualmemory)
+    if(ENABLE_VISUAL_EMBEDDINGS)
+        list(APPEND VM_LINK_LIB visualmemory_rknn)
+        message(STATUS "Visual Memory Stage 2 ENABLED (RKNN embeddings, sqlite-vec=${ENABLE_SQLITE_VEC})")
+    endif()
+    # Dashboard API: read-only HTTP/JSON adapter over libvisualmemory's VisualMemoryReader. A separate
+    # process (never on the capture thread); the dashboard-server proxies /api/vm/* to it (loopback only).
+    find_package(Threads REQUIRED)
+    add_executable(vm_api_server src/tools/vm_api_server.cpp src/tools/pop_service.cpp src/display/display_frame_source.cpp src/display/bridge_client.cpp)
+    target_include_directories(vm_api_server PRIVATE src)
+    # TEST-ONLY: the "fake-real" face backend (synthetic models that identify as real) for the approval / hash-allow-list tests (tests/api/vm_faces_e2e.py). OFF; never in a player package.
+    option(ENABLE_TEST_BACKENDS "vm_api_server: compile the test-only fake-real face backend (host tests only)" OFF)
+    if(ENABLE_TEST_BACKENDS)
+        target_compile_definitions(vm_api_server PRIVATE ARGUS_TEST_BACKENDS=1)
+    endif()
+    add_executable(vm_ingest_dir src/tools/vm_ingest_dir.cpp)   # dev/demo tool, not packaged
+    target_link_libraries(vm_ingest_dir PRIVATE ${VM_LINK_LIB} Threads::Threads)
+    if(ENABLE_VISUAL_EMBEDDINGS)
+        target_compile_definitions(vm_ingest_dir PRIVATE ARGUS_VISUAL_EMBEDDINGS=1)
+    endif()
+    target_link_libraries(vm_api_server PRIVATE ${VM_LINK_LIB} Threads::Threads)
+    if(ENABLE_VISUAL_EMBEDDINGS)
+        target_compile_definitions(vm_api_server PRIVATE ARGUS_VISUAL_EMBEDDINGS=1)
+    endif()
+    # D4 automatic object indexing: the worker inside vm_api_server runs its OWN YOLOX-S RKNN context (the Argus detector is
+    # untouched). Player builds only (needs the RKNN runtime); host/dev builds use --detector mock.
+    option(ENABLE_OBJECT_DETECTOR "D4 automatic object indexing: YOLOX RKNN detector in vm_api_server / vm_object_probe" ${ENABLE_VISUAL_EMBEDDINGS})
+    set(VM_OBJ_DETECTOR_SRCS "")
+    if(ENABLE_OBJECT_DETECTOR AND ENABLE_YOLOX AND ENABLE_VISUAL_EMBEDDINGS)
+        set(VM_OBJ_DETECTOR_SRCS src/tools/yolox_detector.cpp src/yolox.cc src/postprocess.cc src/image_utils.c src/file_utils.c src/image_drawing.c)
+        target_sources(vm_api_server PRIVATE ${VM_OBJ_DETECTOR_SRCS})
+        target_compile_definitions(vm_api_server PRIVATE ARGUS_OBJECT_DETECTOR=1)
+        target_link_libraries(vm_api_server PRIVATE ${RKNN_RT_LIB} ${RGA_LIB})
+        message(STATUS "D4 object detector ENABLED (YOLOX-S RKNN) in vm_api_server")
+    endif()
+    # Face Search real models (RetinaFace detector from the Argus package + an SFace FP16 embedder that is NOT packaged): vm_api_server creates its own RKNN contexts.
+    # OFF by default: the feature stays disabled at run time anyway (visual_memory.faces.enabled) and real face embeddings are refused unless explicitly approved.
+    option(ENABLE_FACE_MODELS "Face Search: RKNN runners for RetinaFace / SFace in vm_api_server (player build)" OFF)
+    if(ENABLE_FACE_MODELS AND ENABLE_VISUAL_EMBEDDINGS)
+        target_sources(vm_api_server PRIVATE src/tools/face_models_rknn.cpp src/tools/face_npu_smoke_rknn.cpp)
+        target_include_directories(vm_api_server PRIVATE include)
+        target_compile_definitions(vm_api_server PRIVATE ARGUS_FACE_MODELS=1)
+        target_link_libraries(vm_api_server PRIVATE ${RKNN_RT_LIB})
+        message(STATUS "Face Search RKNN runners ENABLED in vm_api_server")
+    endif()
+    # Isolated XT5 NPU smoke test (standalone program, NOT in vm_api_server and NOT in the extension package): hash-gated YuNet + SFace RKNN on core 2 against an ONNX reference.
+    # Built only together with ENABLE_FACE_MODELS (player build); docs/FACE_XT5_NPU_SMOKE_PROCEDURE.md.
+    if(ENABLE_FACE_MODELS AND ENABLE_VISUAL_EMBEDDINGS)
+        add_executable(face_npu_smoke src/tools/face_npu_smoke.cpp src/tools/face_npu_smoke_core.cpp src/tools/face_npu_smoke_rknn.cpp src/tools/face_npu_smoke_guard.cpp src/tools/face_npu_smoke_synth.cpp src/tools/face_models_rknn.cpp)
+        target_include_directories(face_npu_smoke PRIVATE include src/tools libs/visual-memory/src)
+        target_link_libraries(face_npu_smoke PRIVATE ${VM_LINK_LIB} ${RKNN_RT_LIB} Threads::Threads)
+        message(STATUS "face_npu_smoke (isolated NPU smoke test) ENABLED")
+    endif()
+    # Face Search HOST ONNX backend (YuNet + SFace ONNX graphs through OpenCV dnn), for Ubuntu development and evaluation only. OFF by default; refused in any cross build, so it can never reach a
+    # player package. Weights are not shipped: the backend loads a file only when its SHA-256 is in visual_memory.faces.approved_*_sha256 and allow_real_biometrics is true.
+    option(ENABLE_FACE_ONNX_HOST "Face Search: host-only ONNX backend 'onnx-host' (OpenCV dnn) in vm_api_server (Ubuntu builds, never packaged)" OFF)
+    if(ENABLE_FACE_ONNX_HOST)
+        if(CMAKE_CROSSCOMPILING)
+            message(FATAL_ERROR "ENABLE_FACE_ONNX_HOST is for host builds only (it must never be part of a player package)")
+        endif()
+        find_package(OpenCV REQUIRED COMPONENTS core dnn)
+        target_sources(vm_api_server PRIVATE src/tools/face_models_onnx_host.cpp)
+        target_include_directories(vm_api_server PRIVATE src/tools ${OpenCV_INCLUDE_DIRS})
+        target_compile_definitions(vm_api_server PRIVATE ARGUS_FACE_ONNX_HOST=1)
+        target_link_libraries(vm_api_server PRIVATE opencv_core opencv_dnn)
+        message(STATUS "Face Search HOST ONNX backend ENABLED in vm_api_server (host only)")
+    endif()
+    # Read-only feasibility/benchmark probe (dev tool, NOT packaged): copy it to the player next to the extension to run it.
+    add_executable(vm_object_probe src/tools/vm_object_probe.cpp ${VM_OBJ_DETECTOR_SRCS})
+    target_include_directories(vm_object_probe PRIVATE src src/tools libs/visual-memory/src)
+    target_link_libraries(vm_object_probe PRIVATE ${VM_LINK_LIB} Threads::Threads)
+    if(ENABLE_VISUAL_EMBEDDINGS)
+        target_compile_definitions(vm_object_probe PRIVATE ARGUS_VISUAL_EMBEDDINGS=1)
+    endif()
+    if(VM_OBJ_DETECTOR_SRCS)
+        target_compile_definitions(vm_object_probe PRIVATE ARGUS_OBJECT_DETECTOR=1)
+        target_link_libraries(vm_object_probe PRIVATE ${RKNN_RT_LIB} ${RGA_LIB})
+    endif()
+    # Dev/test tool (not packaged): writes Proof-of-Play sessions and Weston-style display frames through the real PopStore API.
+    add_executable(vm_pop_fixture src/tools/vm_pop_fixture.cpp)
+    target_link_libraries(vm_pop_fixture PRIVATE ${VM_LINK_LIB} Threads::Threads)
+    # Dev/test tool (not packaged): exposes the pure-C++ face-model adapters (priors, letterbox, RetinaFace decode, alignment, SFace input) to the Python numerical validation.
+    add_executable(vm_face_lifecycle src/tools/vm_face_lifecycle.cpp)   # HOST dev / operator tool: synthetic faces.db fixtures, dry-run / journaled session purge, deferred vacuum (never on a player)
+    target_link_libraries(vm_face_lifecycle PRIVATE ${VM_LINK_LIB} Threads::Threads)
+
+    add_executable(vm_face_check src/tools/vm_face_check.cpp)
+    target_include_directories(vm_face_check PRIVATE include/3rdparty include)
+    target_link_libraries(vm_face_check PRIVATE ${VM_LINK_LIB} Threads::Threads)
+    message(STATUS "Visual Memory ENABLED - linking libvisualmemory (+ vm_api_server)")
+else()
+    message(STATUS "Visual Memory DISABLED (default)")
+endif()
+
 # ---- Build/version stamp (git hash + UTC build time) ----
 # Regenerated on every build so the binary always reports the exact source it
 # was built from. Query at runtime with `attention_demo --version`; also logged
@@ -287,6 +404,7 @@ add_executable(attention_demo
         src/input/input_from_registry.cpp
         src/input/input_rtsp.cpp
         src/input/input_usb.cpp
+        src/input/v4l2_controls.cpp
         src/input/media_probe.cpp
         src/input/registry_helper.cpp
         # Common utilities
@@ -303,6 +421,8 @@ add_executable(attention_demo
         src/orchestration/orchestrator.cpp
         src/orchestration/orchestrator_fixed.cpp
         src/orchestration/visualization.cpp
+        # Visual Memory Argus adapter (only compiled when ENABLE_VISUAL_MEMORY=ON)
+        $<$<BOOL:${ENABLE_VISUAL_MEMORY}>:src/integrations/visual_memory_argus_adapter.cpp>
         # Output module
         src/output/annotator.cpp
         src/output/async_publisher.cpp
@@ -341,6 +461,7 @@ target_link_libraries(attention_demo
   ${TURBOJPEG_LIB}
   ${MY_LIBS}
   mosquitto
+  ${VM_LINK_LIB}
 )
 
 # Ensure the version stamp is regenerated before attention_demo is (re)built.
@@ -525,7 +646,8 @@ install(FILES ${CMAKE_BINARY_DIR}/dashboard-server
 
 # Install the dashboard static UI (served by dashboard-server)
 install(DIRECTORY ${CMAKE_SOURCE_DIR}/dashboard
-        DESTINATION ./)
+        DESTINATION ./
+        PATTERN "dev" EXCLUDE)       # dev/ holds the UI mock API: never packaged
 
 # Install config.json to the install directory
 install(FILES ${CMAKE_SOURCE_DIR}/configs/config.json

@@ -1,0 +1,44 @@
+# P2: optional controlled XT5 Object Search benchmark protocol (NOT APPROVED, NOT RUN)
+
+Status 2026-11-26. Nothing here has been sent to the player. Every step needs the owner's written approval (section 11). Harness: `hw_validation_20261123_face/p2_ab/ab_objsearch.py` (preserved unchanged; `test_ab_harness.py` re-run: ALL PASSED, 13/13, mock servers only). Evidence base: `docs/FACE_P2_OBJECT_SEARCH_INVESTIGATION.md`.
+
+## 1. Purpose and the non-attribution rule
+Establish whether the Object Search under-load p50 difference (205 ms boot-launched process, 24 Nov vs 299 ms service-restarted process, 25 Nov) is run-to-run variation, a process-state effect, or a build effect. Existing evidence: both runs are two-speed (fast about 190 ms, slow about 330 ms; slow share 40 % vs 59 %), the p50 flips when the slow share crosses 50 %, slow stretches last 6-58 s, the query is a stored-vector search (`region_id` 1, no detection or embedding).
+**Rule: the difference is not attributed to Face Search (or to any build) unless the evidence below is obtained.**
+* Supports Face Search as a cause: within-mode latency (fast and slow modes compared separately) rises in B only, in windows with face-indexer activity, and does not appear in the same build with the indexer idle; the slow share correlates with `frames_processed`/`db_commit` stalls in B but not in A/A.
+* Refutes it: A/A runs (same build, same state) show a p50 spread as large as the 205/299 gap; or slow share tracks time/page-cache/SD state, not indexer state; or the difference vanishes in the idle comparison.
+
+## 2. Cold vs warm state (defined, and made equal without extra reboots)
+* **Process age:** the process under test is started by a service restart (kill by PID, same `start-stop-daemon` command as `bsext_init`) immediately before each arm group; all arms are measured at the same process age (warm-up 30 s, then a measurement window of fixed length), and the age at the first measured query is recorded.
+* **First-N discard:** the harness discards the warm-up window and flags the first measured queries; the 5,976 ms first-query outlier of 25 Nov is cold-start (first request of the process) and never counts.
+* **Page cache:** not dropped (that needs the root shell and stops the presentation). Equalised by an identical fixed warm-up and by recording `MemAvailable`/file cache before each arm. A residual difference is reported, not corrected.
+* **No extra reboot** in steps 0 and 1. A reboot is only part of step 2.
+
+## 3. Identical workload
+POST `/api/vm/objects/search` body `{"region_id":1,"top_k":5}` (the same query as 24/25 Nov), one query in flight, 1 query/s, one fixed seed, HTTP 429 counted separately and never a latency sample, per-request client latency plus server `elapsed_ms`/`total_ms`/`candidates_scanned`. Same `objects.db`: its SHA-256, size and region count recorded before and after (read-only copy via the existing DWS download or the status API counters: no write to the player). Same index size cap (10,000 regions). Face-indexer and Proof-of-Play activity: **none started by the benchmark** (presentation plays normally; both arms observe the same ad schedule, markers recorded).
+
+## 4. Environment capture per arm (read-only; keys/values filtered)
+`/proc/PID/status` (RSS split, HWM, Threads), `limits`, `cgroup`, `Cpus_allowed_list`, environment **variable names only** (no values), CPU governor and `scaling_cur_freq`, thermal zones, NPU load (`/sys/kernel/debug/rknpu/load` if readable), `/proc/diskstats` SD writes, `MemAvailable`/`Cached`, capture fps and errors (`/api/vm/status`), face-indexer state/`frames_processed`/queue (`/api/vm/faces/status`), PoP session markers, mallopt state once the P1 fix is packaged (arena mappings count from `smaps`). `/proc` reads need the root shell, which stops the presentation: **take them only at a service restart that is already part of the protocol**, never as extra interruptions; between restarts use only the HTTP status APIs the harness already reads.
+
+## 5. Step 0: A/A run (same build, same state)
+Build: the installed `1795607988`. Arms A and A' are the same process-start recipe (service restart + warm-up). Harness: `ab_objsearch.py --a-url http://192.168.0.165:20300 --b-url http://192.168.0.165:20300 --allow-device --reps 3 --warmup-s 30 --measure-s 120 --settle-s 20 --qps 1 --seed 20261126 (variant 0a: no `--pre-a/--pre-b`; variant 0b: `--pre-a/--pre-b` = the restart recipe).`
+Budget: 6 arm runs x (30 s + 120 s) + 5 settles = about 17 minutes; **about 900 search requests** (1 q/s) and about 24 status GETs in total; all read-only. Output: run-to-run p50/p95/p99 spread, slow-mode share per run, slow-stretch durations, and (post hoc) their relation to indexer activity.
+Impact on the presentation: **step 0 as written (restart before each arm run) is NOT interruption-free**: a service restart needs the root-shell descent, which stops the presentation for about 40 s until the player software restarts (known from the 24/25 Nov restarts); 6 restarts = 6 such interruptions. **Preferred variant 0a (recommended): no restarts**: one process, the 6 arm runs back to back (warm-up 30 s each), process age and page-cache state recorded; request-only, read-only, no presentation impact at all (1 q/s is below the throttle that produced 429 earlier). Variant 0a cannot equalise process age across arms (it drifts by about 17 min); that is acceptable for an A/A spread measurement and is itself reported. Variant 0b (restart per arm) only if the owner accepts the interruptions.
+
+## 6. Step 1: optional A/B (previous build vs new build)
+Only if step 0 spread is small: p50 spread between A/A runs < 15 % of the median and the slow share varies < 15 percentage points. Arms: `1795532460` (previous) vs `1795607988`, alternating A,B,A,B,A,B. Swapping builds on the player means installs, reboots and a verified rollback for every swap, so **step 1 is host-only**: run the harness against two host builds (same recorded `objects.db` copy, same warm-up), which keeps the workload, index and process state identical. An XT5 A/B needs its own approval and is not recommended.
+
+## 7. Step 2: optional P1 combined check (needs a NEW PACKAGE, separate approval)
+Package with the `mallopt` change (`docs/FACE_P1_MEMORY_INVESTIGATION.md` section 5), one reboot, verified rollback (frozen `1795470933`, `1795532460`, `1795607988` kept). Arms: boot-launched process vs service-restarted process, each with 25 minutes of the same workload (the A/A query load plus the normal ad schedule), snapshots at 1, 5 and 25 min (restart/reboot-adjacent only). Success: boot-launched RSS within 15 % of the restarted one, arena mappings <= 4 and each < 8 MB, Object Search latency within the A/A spread.
+
+## 8. Sample size and analysis
+At least 3 repetitions per arm, alternating; 120 s measurement per run (about 120 queries) so that stretches of 6-58 s are sampled several times; pool all repetitions per arm. Report: median, p95, p99, 429 count, mode share (threshold `--slow-ms`), per-mode medians, bootstrap 95 % CI of the difference of medians (harness output), and the within-mode comparison (fast-vs-fast, slow-vs-slow). A difference counts only if its CI excludes 0 **and** exceeds the A/A spread.
+
+## 9. Stop conditions (abort at once, report)
+Argus capture fps < 27 (baseline 29) in any status poll; any non-empty `errors` list or new `database_failures` in `/api/vm/status`; `ingest.state` not `ok` for two polls; HTTP 5xx on the search endpoint twice in a row; Proof-of-Play session errors; `integrity_check` not `ok` on the post-run DB copies; thermal above 70 C; any request outside the budget. Abort leaves the player as it is (no state to revert in step 0).
+
+## 10. Rollback
+Step 0: nothing to roll back (read-only requests; service restarts return to the same installed build and unchanged config, SHA-256 `2a03d0f0…`). Steps with packages: the verified rollback packages and `rollback/*.db.pre-floor`, config `argus-config.json.pre-floor`.
+
+## 11. Approval request text (for the owner to sign, if wanted)
+"I approve a read-only A/A Object Search benchmark on the dev XT5 (192.168.0.165) with the installed package `argus-ext-1795607988.zip` unchanged: 3 alternating repetitions per arm, 6 arm runs of 30 s warm-up + 120 s measurement at 1 POST `/api/vm/objects/search` (`region_id` 1, `top_k` 5) per second, about 17 minutes and about 900 requests; variant 0a: no restart, no root shell, read-only status GETs only [variant 0b, only if separately ticked: 6 service-only restarts of `vm_api_server`, each interrupting the presentation for about 40 s, with one root-shell `/proc` capture at the first and last restart]. No install, no reboot, no config or database change, no Face Search or Proof-of-Play session started by the benchmark; stop conditions as in section 9. Steps 1 and 2 are not approved."

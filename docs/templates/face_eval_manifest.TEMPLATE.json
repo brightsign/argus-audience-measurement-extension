@@ -1,0 +1,324 @@
+{
+ "_README": "TEMPLATE. Not a dataset. Every field below is deliberately empty: scripts/face/validation/manifest_check.py, scripts/face/eval_face_matching.py and scripts/face/prepare_smoke_dataset.py REFUSE it until it is completed by the custodian AFTER written approval and signed consent. Do not put names, e-mail addresses or any personal identifier here: participants are pseudonymous (P001, P002); the key to real names, if any, is held by the data owner and never on the evaluation host. See docs/FACE_EVAL_DATASET_PLAN.md.",
+ "_SCOPE": "Two people = functional smoke test ONLY. No threshold, no calibration, no accuracy claim. A real evaluation needs the larger dataset of docs/FACE_TEST_MEDIA_REQUIREMENTS.md.",
+ "dataset_id": "",
+ "kind": "smoke_functional",
+ "synthetic": false,
+ "approval": {
+  "approved_by": "",
+  "approval_ref": "",
+  "date": "",
+  "consent_basis": "",
+  "permitted_use": "",
+  "retention_days": null,
+  "delete_by": "",
+  "storage_path": "",
+  "access_list": [],
+  "encrypted_storage": null,
+  "custodian": ""
+ },
+ "participants": [
+  {
+   "identity": "P001",
+   "adult_confirmed": null,
+   "consent_ref": "",
+   "consent_date": "",
+   "withdrawn": false
+  },
+  {
+   "identity": "P002",
+   "adult_confirmed": null,
+   "consent_ref": "",
+   "consent_date": "",
+   "withdrawn": false
+  }
+ ],
+ "items": [
+  {
+   "image": "smoke/A_01.jpg",
+   "sha256": "",
+   "scenario": "A1",
+   "identities": [
+    "P001"
+   ],
+   "source": "",
+   "capture_date": "",
+   "subset": "smoke",
+   "ad": "",
+   "width": null,
+   "height": null,
+   "faces": [
+    {
+     "identity": "P001",
+     "bucket": "",
+     "box": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "landmarks": [
+      [
+       null,
+       null
+      ],
+      [
+       null,
+       null
+      ],
+      [
+       null,
+       null
+      ],
+      [
+       null,
+       null
+      ],
+      [
+       null,
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "image": "smoke/A_02.jpg",
+   "sha256": "",
+   "scenario": "A2",
+   "identities": [
+    "P001"
+   ],
+   "source": "",
+   "capture_date": "",
+   "subset": "smoke",
+   "ad": "",
+   "width": null,
+   "height": null,
+   "faces": [
+    {
+     "identity": "P001",
+     "bucket": "",
+     "box": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "landmarks": [
+      [
+       null,
+       null
+      ],
+      [
+       null,
+       null
+      ],
+      [
+       null,
+       null
+      ],
+      [
+       null,
+       null
+      ],
+      [
+       null,
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "image": "smoke/B_01.jpg",
+   "sha256": "",
+   "scenario": "B1",
+   "identities": [
+    "P002"
+   ],
+   "source": "",
+   "capture_date": "",
+   "subset": "smoke",
+   "ad": "",
+   "width": null,
+   "height": null,
+   "faces": [
+    {
+     "identity": "P002",
+     "bucket": "",
+     "box": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "landmarks": [
+      [
+       null,
+       null
+      ],
+      [
+       null,
+       null
+      ],
+      [
+       null,
+       null
+      ],
+      [
+       null,
+       null
+      ],
+      [
+       null,
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "image": "smoke/B_02.jpg",
+   "sha256": "",
+   "scenario": "B2",
+   "identities": [
+    "P002"
+   ],
+   "source": "",
+   "capture_date": "",
+   "subset": "smoke",
+   "ad": "",
+   "width": null,
+   "height": null,
+   "faces": [
+    {
+     "identity": "P002",
+     "bucket": "",
+     "box": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "landmarks": [
+      [
+       null,
+       null
+      ],
+      [
+       null,
+       null
+      ],
+      [
+       null,
+       null
+      ],
+      [
+       null,
+       null
+      ],
+      [
+       null,
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "image": "smoke/AB_01.jpg",
+   "sha256": "",
+   "scenario": "AB",
+   "identities": [
+    "P001",
+    "P002"
+   ],
+   "source": "",
+   "capture_date": "",
+   "subset": "smoke",
+   "ad": "",
+   "width": null,
+   "height": null,
+   "faces": [
+    {
+     "identity": "P001",
+     "bucket": "",
+     "box": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "landmarks": [
+      [
+       null,
+       null
+      ],
+      [
+       null,
+       null
+      ],
+      [
+       null,
+       null
+      ],
+      [
+       null,
+       null
+      ],
+      [
+       null,
+       null
+      ]
+     ]
+    },
+    {
+     "identity": "P002",
+     "bucket": "",
+     "box": [
+      null,
+      null,
+      null,
+      null
+     ],
+     "landmarks": [
+      [
+       null,
+       null
+      ],
+      [
+       null,
+       null
+      ],
+      [
+       null,
+       null
+      ],
+      [
+       null,
+       null
+      ],
+      [
+       null,
+       null
+      ]
+     ]
+    }
+   ]
+  },
+  {
+   "image": "smoke/NONE_01.jpg",
+   "sha256": "",
+   "scenario": "NONE",
+   "identities": [],
+   "source": "",
+   "capture_date": "",
+   "subset": "smoke",
+   "ad": "",
+   "width": null,
+   "height": null,
+   "faces": []
+  }
+ ]
+}
