@@ -90,6 +90,10 @@ struct Config {
     // cannot stall the ingest queue. A slice ends after this many ms or deletions, whichever first.
     int64_t  retention_slice_ms = 100;
     uint64_t retention_slice_deletions = 64;
+    // While a reader process is searching (see search_activity.h) the worker skips retention slices and resumes
+    // afterwards; ingest continues. Empty = never pause. A marker older than the stale limit is ignored.
+    std::string search_activity_file;
+    int64_t  search_activity_stale_ms = 60'000;
     bool     compute_sha256 = true;              // hash stored JPEG bytes for integrity
 
     EmbeddingOptions embedding;                  // Stage 2 (disabled by default)

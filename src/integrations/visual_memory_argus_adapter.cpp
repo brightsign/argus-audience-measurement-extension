@@ -3,6 +3,7 @@
 
 #include "metrics/log_global.h"
 #include "visualmemory/visual_memory.h"
+#include "visualmemory/search_activity.h"
 #ifdef ARGUS_VISUAL_EMBEDDINGS
 #include "rknn_embedding_provider.h"
 #endif
@@ -143,6 +144,7 @@ bool VisualMemoryAdapter::start() {
     cfg.max_pending_frames = opt_.max_pending_frames;
     cfg.max_storage_bytes  = opt_.max_storage_bytes;
     cfg.retention_hours    = opt_.retention_hours;
+    cfg.search_activity_file = visualmemory::kDefaultSearchActivityFile;   // pause retention while vm_api_server searches
 
     // ---- Stage 2 (optional). Any failure here degrades Stage 2 only; Stage 1 and Argus continue. ----
     if (opt_.embedding.enabled && !opt_.vector_search_enabled)

@@ -9,6 +9,13 @@
 // API contract: docs/VISUAL_MEMORY_DASHBOARD_API.md
 #include <3rdparty/nlohmann/json.hpp>
 
+#include "visualmemory/face_index.h"
+#include "visualmemory/face_indexer.h"
+#include "visualmemory/search_activity.h"
+#include "visualmemory/session_purge.h"
+#include "visualmemory/face_interfaces.h"
+#include "visualmemory/face_models.h"
+#include "visualmemory/face_pipeline.h"
 #include "visualmemory/mock_embedding_provider.h"
 #include "visualmemory/object_detector.h"
 #include "visualmemory/object_frame_source.h"
@@ -22,6 +29,17 @@
 #endif
 #ifdef ARGUS_VISUAL_EMBEDDINGS
 #include "rknn_embedding_provider.h"
+#endif
+#ifdef ARGUS_FACE_MODELS
+#include "face_models_rknn.h"
+#endif
+#include "visualmemory/face_yunet.h"
+#ifdef ARGUS_FACE_MODELS
+#include "face_npu_smoke_rknn.h"      // RknnYuNetRunner (shared with the isolated NPU smoke test): backend "rknn-yunet"
+#endif
+#ifdef ARGUS_FACE_ONNX_HOST
+#include "face_models_onnx_host.h"      // HOST-only ONNX backend (option ENABLE_FACE_ONNX_HOST): never in a player build
+#include <sys/stat.h>
 #endif
 
 #include <arpa/inet.h>
@@ -47,6 +65,7 @@
 #include <map>
 #include <mutex>
 #include <sstream>
+#include <malloc.h>
 #include <sys/prctl.h>
 #include <sys/stat.h>
 #include <thread>
@@ -115,6 +134,44 @@ struct Cfg {
         bool  display_enabled = false, display_live_scan = false;
         int   display_frames_per_minute = 12, display_queue_depth = 8;
     } auto_objects;
+    // Face Similarity Search (BrightSign display frames ONLY; OFF by default; no audience-camera faces, no names, no identity database)
+    struct Faces {
+        bool        enabled = false;
+        std::string backend = "none";                  // none | rknn (reserved: the face models are not packaged yet) | mock (synthetic host test pipeline)
+        std::string storage_root;                      // faces.db + face_crops/ ; default <visual_memory.storage_root>/faces
+        bool        allow_real_biometrics = false;     // must be set explicitly before a real model's embeddings are persisted
+        int         embedding_retention_hours = 72, crop_retention_hours = 24;
+        uint64_t    max_faces = 20000, max_crop_mb = 64;
+        int         min_face_px = 40, max_faces_per_frame = 8;
+        float       min_det_score = 0.60f, min_sharpness = 8.0f;
+        float       min_similarity_floor = 0.0f;       // owner-set display cut-off for face search hits (0 = none); NOT a calibrated recognition threshold
+        bool        live_scan = false;
+        // INDEXING SCOPE (fail closed; see FaceIndexerConfig): applies to live scan, backfill, retry, reindex, detect and search-by-box. A configured but empty / invalid list admits nothing.
+        bool        session_filter = false; std::vector<std::string> session_prefixes;
+        // real models: SHA-256 (hex) of the approved detector / embedder model files; an empty list approves nothing. Model-load attempts are bounded.
+        std::vector<std::string> approved_detector_sha256, approved_embedder_sha256;
+        int         max_model_load_attempts = 3, model_load_backoff_ms = 5000;
+        int         frames_per_minute = 6, queue_depth = 8, max_backfill_frames = 100, backfill_pause_ms = 150, housekeeping_interval_s = 300;
+        // fair live scheduler (see docs/FACE_SEARCH_FAIR_SCHEDULER.md)
+        int         max_pending_per_session = 4, max_tracked_sessions = 16, stale_ttl_s = 600, discovery_interval_ms = 500, discover_batch = 200, discovery_floor_lag_s = 30, discovery_overlap_s = 15; double slow_frame_ms = 300;
+        bool        legacy_newest_first_scan = false;
+        int         idle_unload_s = 120, max_attempts = 3;
+        int         mock_dimension = 128;
+        // real backend ("rknn"): the RetinaFace model of the Argus package and an SFace FP16 model (NOT packaged until cleared). Relative paths resolve against the extension dir.
+        std::string detector_model = "model/RetinaFace.rknn", embedder_model = "model/face/sface_fp16.rknn";
+        int         detector_npu_core = 2, embedder_npu_core = 2;      // core 0: Argus detectors (about 79 % busy); core 1: MobileNetV2 + YOLOX-S of Visual Memory / object indexing; core 2 was idle in every measurement
+        std::string detector_mode = "whole";       // whole | tiles (host feasibility only: whole is the default; tiles cost several inferences per frame)
+        std::string detector_channel_order = "rgb"; // rgb (what Argus feeds its own RetinaFace) | bgr (the upstream training order): to be decided by measurement on approved media
+        int         tile_overlap = 48;
+        // lifecycle (docs/FACE_DATA_LIFECYCLE.md)
+        int         max_observation_age_hours = 0;     // 0 = off; else an observation never outlives (capture time + this)
+        int         vacuum_min_interval_s = 3600; double vacuum_min_free_ratio = 0.25; uint64_t vacuum_min_free_mb = 4;   // deferred VACUUM from housekeeping (never on a session purge)
+        // Proof-of-Play evidence policy for a session purge that asks to release evidence (faces-only purges never need it)
+        std::vector<std::string> evidence_holds;       // sessions whose evidence may never be released by a purge
+        int         history_min_retention_days = 0, checkpoint_min_retention_days = 0;
+        bool        purge_require_approval = true;
+        std::string admin_token_sha256;                // SHA-256 (hex) of the administrator token for destructive face-data operations; EMPTY = those operations are disabled
+    } faces;
     argus_pop::PopCfg pop;                    // visual_memory.pop.* (D5 Proof of Play; off by default)
     argus_display::DisplayCfg display;        // visual_memory.display.* (OS rendered-frame preview; off by default)
     std::string config_path;
@@ -187,6 +244,75 @@ Cfg load_cfg(const std::string& path) {
             } else { A.classes.clear(); for (int id : A.class_ids) A.classes.push_back(coco80_name(id)); }
             A.class_ids.erase(std::remove(A.class_ids.begin(), A.class_ids.end(), 0), A.class_ids.end());   // "person" is never indexed automatically
             A.classes.erase(std::remove(A.classes.begin(), A.classes.end(), std::string("person")), A.classes.end());
+        }
+        {
+            const json fc = vm.value("faces", json::object());
+            auto& F = c.faces;
+            F.enabled = fc.value("enabled", false);
+            F.backend = fc.value("backend", std::string("none"));
+            F.storage_root = fc.value("storage_root", std::string());
+            F.allow_real_biometrics = fc.value("allow_real_biometrics", false);
+            F.embedding_retention_hours = std::max(0, std::min(24 * 365, fc.value("embedding_retention_hours", 72)));
+            F.crop_retention_hours = std::max(0, std::min(24 * 365, fc.value("crop_retention_hours", 24)));
+            F.max_observation_age_hours = std::max(0, std::min(24 * 365, fc.value("max_observation_age_hours", 0)));
+            F.vacuum_min_interval_s = std::max(0, std::min(86400 * 30, fc.value("vacuum_min_interval_s", 3600)));
+            F.vacuum_min_free_ratio = std::max(0.01, std::min(0.95, fc.value("vacuum_min_free_ratio", 0.25)));
+            F.vacuum_min_free_mb = static_cast<uint64_t>(std::max<int64_t>(0, fc.value("vacuum_min_free_mb", 4)));
+            if (fc.contains("purge") && fc["purge"].is_object()) {
+                const auto& pg = fc["purge"];
+                if (pg.contains("evidence_holds") && pg["evidence_holds"].is_array()) for (const auto& h : pg["evidence_holds"]) if (h.is_string()) F.evidence_holds.push_back(h.get<std::string>().substr(0, 64));
+                F.history_min_retention_days = std::max(0, std::min(3650, pg.value("history_min_retention_days", 0)));
+                F.checkpoint_min_retention_days = std::max(0, std::min(3650, pg.value("checkpoint_min_retention_days", 0)));
+                F.purge_require_approval = pg.value("require_approval_ref", true);
+                F.admin_token_sha256 = pg.value("admin_token_sha256", std::string());
+            }
+            F.max_faces = static_cast<uint64_t>(std::max<int64_t>(0, fc.value("max_faces", 20000)));
+            F.max_crop_mb = static_cast<uint64_t>(std::max<int64_t>(0, fc.value("max_crop_mb", 64)));
+            F.min_face_px = std::max(16, std::min(512, fc.value("min_face_px", 40)));
+            F.max_faces_per_frame = std::max(1, std::min(32, fc.value("max_faces_per_frame", 8)));
+            F.min_det_score = static_cast<float>(std::max(0.05, std::min(0.99, fc.value("min_det_score", 0.60))));
+            F.min_similarity_floor = static_cast<float>(std::max(0.0, std::min(1.0, fc.value("min_similarity_floor", 0.0))));
+            F.min_sharpness = static_cast<float>(std::max(0.0, std::min(10000.0, fc.value("min_sharpness", 8.0))));
+            F.live_scan = fc.value("live_scan", false);
+            // The scope key is `index_session_prefixes`; `live_session_prefixes` (the first version, live scan only) is read as an alias. The key being PRESENT switches the
+            // scope on, whatever its value: a value that is not a list, or entries that are not usable strings, leave an empty list, which admits nothing (fail closed).
+            for (const char* key : {"index_session_prefixes", "live_session_prefixes"}) {
+                if (!fc.contains(key)) continue;
+                F.session_filter = true;
+                if (!fc[key].is_array()) { std::fprintf(stderr, "vm_api_server: faces.%s is not a list: no session is in scope\n", key); continue; }
+                for (const auto& s : fc[key]) {
+                    if (s.is_string() && !s.get<std::string>().empty() && s.get<std::string>().size() <= 64) F.session_prefixes.push_back(s.get<std::string>());
+                    else std::fprintf(stderr, "vm_api_server: faces.%s: an unusable entry was ignored\n", key);
+                }
+            }
+            for (const char* key : {"approved_detector_sha256", "approved_embedder_sha256"}) {
+                auto& dst = std::string(key) == "approved_detector_sha256" ? F.approved_detector_sha256 : F.approved_embedder_sha256;
+                if (fc.contains(key) && fc[key].is_array()) for (const auto& h : fc[key]) if (h.is_string() && h.get<std::string>().size() == 64) dst.push_back(h.get<std::string>());
+            }
+            F.max_model_load_attempts = std::max(1, std::min(20, fc.value("max_model_load_attempts", 3)));
+            F.model_load_backoff_ms = std::max(100, std::min(300000, fc.value("model_load_backoff_ms", 5000)));
+            F.frames_per_minute = std::max(1, std::min(120, fc.value("frames_per_minute", 6)));
+            F.queue_depth = std::max(1, std::min(32, fc.value("queue_depth", 8)));
+            F.max_backfill_frames = std::max(1, std::min(200, fc.value("max_backfill_frames", 100)));
+            F.max_pending_per_session = std::max(1, std::min(F.queue_depth, fc.value("max_pending_per_session", 4)));
+            F.max_tracked_sessions = std::max(1, std::min(64, fc.value("max_tracked_sessions", 16)));
+            F.stale_ttl_s = std::max(1, std::min(86400, fc.value("stale_ttl_s", 600)));
+            F.discovery_interval_ms = std::max(50, std::min(60000, fc.value("discovery_interval_ms", 500)));
+            F.discover_batch = std::max(1, std::min(1000, fc.value("discover_batch", 200)));
+            F.discovery_floor_lag_s = std::max(1, std::min(3600, fc.value("discovery_floor_lag_s", 30)));
+            F.discovery_overlap_s = std::max(0, std::min(600, fc.value("discovery_overlap_s", 15)));
+            F.slow_frame_ms = std::max(1.0, std::min(60000.0, fc.value("slow_frame_ms", 300.0)));
+            F.legacy_newest_first_scan = fc.value("legacy_newest_first_scan", false);
+            F.backfill_pause_ms = std::max(0, std::min(5000, fc.value("backfill_pause_ms", 150)));
+            F.housekeeping_interval_s = std::max(0, std::min(86400, fc.value("housekeeping_interval_s", 300)));
+            F.idle_unload_s = std::max(0, std::min(86400, fc.value("idle_unload_s", 120)));
+            F.max_attempts = std::max(1, std::min(20, fc.value("max_attempts", 3)));
+            F.mock_dimension = std::max(8, std::min(1024, fc.value("mock_dimension", 128)));
+            F.detector_model = fc.value("detector_model", F.detector_model); F.embedder_model = fc.value("embedder_model", F.embedder_model);
+            F.detector_npu_core = std::max(-1, std::min(3, fc.value("detector_npu_core", 2))); F.embedder_npu_core = std::max(-1, std::min(3, fc.value("embedder_npu_core", 2)));
+            F.detector_mode = fc.value("detector_mode", std::string("whole")); if (F.detector_mode != "tiles") F.detector_mode = "whole";
+            F.tile_overlap = std::max(0, std::min(256, fc.value("tile_overlap", 48)));
+            F.detector_channel_order = fc.value("detector_channel_order", std::string("rgb")) == "bgr" ? "bgr" : "rgb";
         }
         const json pp = vm.value("pop", json::object());
         c.pop.enabled = pp.value("enabled", false);
@@ -422,6 +548,11 @@ struct App {
     // for manual indexing / search / crops and by the worker. Null when Proof of Play is not enabled: display objects are then unavailable.
     std::unique_ptr<DisplayObjectSource> disp_src;
     std::unique_ptr<CameraObjectSource> ix_cam_src;       // the worker's camera source (its own reader)
+    // Face Similarity Search (display frames only). face_index is shared by the worker and the request handlers (it has its own lock).
+    std::unique_ptr<FaceIndex> face_index;
+    std::unique_ptr<FaceIndexer> face_indexer;            // null when the backend / models are unavailable (see face_reason)
+    std::unique_ptr<SessionPurger> face_purger;           // session-scoped purge (dry run by default, journaled, audited); null until faces.db is open
+    std::string face_backend = "none", face_reason, face_backend_override;
 
     std::mutex obj_mu;
     std::unique_ptr<ObjectIndex> objects;
@@ -460,7 +591,7 @@ struct App {
         const int64_t t = steady_ms();
         if (t - last_open_try_ms >= 2000 || !reader) {
             last_open_try_ms = t;
-            ReaderConfig rc; rc.root_directory = cfg.storage_root;
+            ReaderConfig rc; rc.root_directory = cfg.storage_root; rc.search_activity_file = visualmemory::kDefaultSearchActivityFile;
             auto r = std::make_unique<VisualMemoryReader>(rc);
             std::string e;
             if (r->open(e)) { reader = std::move(r); open_err.clear(); }
@@ -621,9 +752,23 @@ json ingest_json(const App& a, bool have, bool stale, const json& snap, int64_t 
     return j;
 }
 
+// Allocator tuning report (filled once by apply_malloc_tuning() before any thread exists, read-only afterwards): lets the next hardware check verify the settings and their source without a root shell.
+json g_malloc_report = json::object();
+
+json malloc_status_json() {
+    json j = g_malloc_report;
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+    const struct mallinfo mi = ::mallinfo();           // glibc 2.31 (the player's) has no mallinfo2; sums all arenas; int fields are fine at these sizes
+#pragma GCC diagnostic pop
+    j["heap_in_use_bytes"] = mi.uordblks; j["heap_free_bytes"] = mi.fordblks; j["heap_arena_bytes"] = mi.arena; j["mmapped_bytes"] = mi.hblkhd; j["trimmable_top_bytes"] = mi.keepcost;
+    return j;
+}
+
 Response handle_status(App& a) {
     json out; json errors = json::array();
     out["server_time_utc_ms"] = now_ms();
+    out["process_malloc"] = malloc_status_json();
     out["configured"] = a.cfg.configured;
     out["config_path"] = a.cfg.config_path;
     out["vector_search_configured"] = a.cfg.configured && a.cfg.vector_search;
@@ -1681,6 +1826,442 @@ Response route_display(App& a, const Request& rq) {
     return jerr(404, "not_found", "unknown route");
 }
 
+// ---------------------------------------------------------------- Face Similarity Search (BrightSign display frames ONLY)
+// Candidate "visually similar faces" over persisted Weston/VOP2 display JPEGs. No audience-camera faces, no names, no identity database.
+// The query is always a stored display frame (+ a detected face box or a drawn ROI) or an already indexed face; similarity is a cosine score,
+// never a probability of identity. Real (non-mock) face models are not packaged yet: backend "mock" is the synthetic host test pipeline.
+const char* const kFaceLabel = "Visually similar faces: candidate matches by face-embedding similarity. These are not verified identities and the score is not a probability of identity.";
+
+json face_quality_json(const FaceQuality& q) {
+    return {{"face_px", q.face_px}, {"det_score", q.det_score}, {"sharpness", q.sharpness}, {"eye_distance_px", q.eye_distance_px}, {"roll_deg", q.roll_deg}, {"yaw_proxy", q.yaw_proxy}};
+}
+json landmarks_json(const std::array<FacePoint, 5>& l) {
+    json a = json::array(); for (const auto& p : l) a.push_back({p.x, p.y}); return a;
+}
+json face_region_json(const FaceRegion& f) {
+    const std::string fbase = "/api/vm/display-frames/" + f.source_kind + "/" + std::to_string(f.frame_id);
+    return {{"face_id", f.face_id}, {"source_type", f.source_type}, {"kind", f.source_kind}, {"frame_id", f.frame_id},
+            {"session_id", f.pop_session_id}, {"session_link", f.pop_session_id.empty() ? json(nullptr) : json("#pop?session=" + f.pop_session_id)},
+            {"expected_media_id", f.expected_media_id}, {"reported_media_id", f.reported_media_id.empty() ? json(nullptr) : json(f.reported_media_id)},
+            {"capture_utc_ms", f.capture_utc_ms}, {"playback_offset_ms", f.playback_offset_ms < 0 ? json(nullptr) : json(f.playback_offset_ms)},
+            {"time_uncertainty_ms", f.time_uncertainty_ms < 0 ? json(nullptr) : json(f.time_uncertainty_ms)},
+            {"box", {{"x", f.box.x}, {"y", f.box.y}, {"w", f.box.w}, {"h", f.box.h}}}, {"image_width", f.image_width}, {"image_height", f.image_height},
+            {"landmarks", landmarks_json(f.landmarks)}, {"quality", face_quality_json(f.quality)}, {"model_id", f.model_id}, {"synthetic", f.synthetic},
+            {"crop_state", f.crop_state}, {"crop_url", f.crop_state == "retained" ? json("/api/vm/faces/" + std::to_string(f.face_id) + "/image") : json(nullptr)},
+            {"frame_image_url", fbase + "/image"}, {"provenance", f.provenance}, {"frame_sha256", f.frame_sha256},
+            {"created_utc_ms", f.created_utc_ms}, {"expires_utc_ms", f.expires_utc_ms == 0 ? json(nullptr) : json(f.expires_utc_ms)}};
+}
+json face_observation_json(const FaceObservation& o, int index) {
+    json j = {{"index", index}, {"box", {{"x", o.face.x}, {"y", o.face.y}, {"w", o.face.w}, {"h", o.face.h}}}, {"score", o.face.score},
+              {"landmarks", o.face.has_landmarks ? landmarks_json(o.face.landmarks) : json(nullptr)}, {"quality", face_quality_json(o.quality)},
+              {"status", o.accepted ? "usable" : "rejected"}};
+    if (!o.accepted) { j["reject_reason"] = o.reject_reason; j["reject_detail"] = o.reject_detail; }
+    return j;
+}
+const char* face_reject_text(const std::string& r) {
+    if (r == face_reject::kLowScore) return "the detector is not confident enough that this is a face";
+    if (r == face_reject::kTooSmall) return "the face is too small in the 640x360 display frame to give a reliable embedding";
+    if (r == face_reject::kNotAlignable) return "the facial landmarks are missing or implausible, so the face cannot be aligned";
+    if (r == face_reject::kBlurred) return "the face is too blurred";
+    if (r == face_reject::kEmbedFailed) return "the face embedding model failed";
+    if (r == face_reject::kNoFaceInRoi) return "no detectable face in the selected region";
+    if (r == face_reject::kInvalidDetection) return "the face detector returned an invalid box, score or landmarks";
+    return "rejected";
+}
+
+
+EvidencePolicy face_evidence_policy(App& a) {
+    EvidencePolicy p; const auto& F = a.cfg.faces;
+    p.history_min_retention_ms = static_cast<int64_t>(F.history_min_retention_days) * 86400000LL;
+    p.checkpoint_min_retention_ms = static_cast<int64_t>(F.checkpoint_min_retention_days) * 86400000LL;
+    for (const auto& h : F.evidence_holds) p.holds.insert(h);
+    p.require_approval_ref = F.purge_require_approval;
+    return p;
+}
+json decision_json(const PurgeDecision& d) { return {{"allowed", d.allowed}, {"code", d.code}, {"detail", d.detail}, {"release_after_utc_ms", d.release_after_utc_ms > 0 ? json(d.release_after_utc_ms) : json(nullptr)}}; }
+json purge_report_json(const SessionPurgeReport& r) {
+    const SessionPurgePlan& p = r.plan;
+    json plan = {{"session_id", p.session_id}, {"scope", to_string(p.scope)}, {"will_suppress", p.will_suppress}, {"nothing_to_do", p.nothing_to_do},
+                 {"faces", {{"observations", p.faces.faces}, {"vector_bytes", p.faces.vector_bytes}, {"crops", p.faces.crops_retained}, {"crop_bytes", p.faces.crop_bytes}, {"progress_rows", p.faces.progress_rows}, {"frames", p.faces.frames}, {"suppressed", p.faces.suppressed}}},
+                 {"history", {{"rows", p.history_rows}, {"own_images", p.history_own_images}, {"linked_to_checkpoint", p.history_linked_rows}, {"bytes", p.history_bytes}}},
+                 {"checkpoints", {{"images", p.checkpoint_images}, {"bytes", p.checkpoint_bytes}, {"kept_shared_with_retained_history", p.checkpoint_shared_with_retained_history}, {"foreign_history_refs", p.foreign_history_refs}}},
+                 {"decisions", {{"faces", decision_json(p.faces_decision)}, {"history", decision_json(p.history_decision)}, {"checkpoints", decision_json(p.checkpoint_decision)}}},
+                 {"candidate_files", p.candidate_files.size()}, {"deferred", p.deferred}};
+    json out = {{"status", r.ok ? "ok" : "failed"}, {"state", r.state}, {"op_id", r.op_id}, {"dry_run", r.dry_run}, {"plan", plan}};
+    if (!r.error.empty()) out["error"] = r.error;
+    if (!r.dry_run) {
+        out["result"] = {{"faces_removed", r.faces.faces_removed}, {"progress_removed", r.faces.progress_removed}, {"crops_removed", r.faces.crops_removed}, {"history_rows_removed", r.media.history_rows_removed},
+                         {"history_images_removed", r.media.history_images_removed}, {"checkpoint_images_released", r.media.checkpoint_images_released}, {"checkpoint_images_kept_shared", r.media.checkpoint_images_kept_shared},
+                         {"crop_files_unlinked", r.crop_files_unlinked}, {"pop_files_unlinked", r.pop_files_unlinked}, {"pop_files_kept_referenced", r.pop_files_kept_referenced}, {"suppressed", r.faces.suppressed}};
+        out["verification"] = {{"ok", r.verification.ok}, {"faces_left", r.verification.faces_left}, {"progress_left", r.verification.progress_left}, {"history_rows_left", r.verification.history_rows_left},
+                               {"checkpoint_images_left", r.verification.checkpoint_images_left}, {"tombstone", r.verification.tombstone_present}, {"failures", r.verification.failures}};
+        out["vacuum_recommended"] = r.vacuum_recommended;
+    }
+    return out;
+}
+
+#ifdef ARGUS_TEST_BACKENDS
+// TEST-ONLY models (see the "fake-real" backend; compiled only with -DENABLE_TEST_BACKENDS=ON, never in a player package): synthetic behaviour, real-model identity.
+class TestOnlyFakeRealDetector : public SyntheticFaceDetector {
+public:
+    FaceModelId id() const override { return {"fake_real_detector", "1", std::string(64, 'a')}; }
+    bool is_mock() const override { return false; }
+};
+class TestOnlyFakeRealEmbedder : public MockFaceEmbedder {
+public:
+    using MockFaceEmbedder::MockFaceEmbedder;
+    EmbeddingSpec spec() const override { auto s = MockFaceEmbedder::spec(); s.model_name = "fake_real_embedder"; s.model_sha256 = std::string(64, 'b'); return s; }
+    bool is_mock() const override { return false; }
+};
+#endif
+
+Response faces_gate(App& a, FaceIndex*& fi) {
+    if (!a.cfg.configured) return jerr(503, "not_enabled", "visual memory is not configured");
+    if (!a.cfg.faces.enabled) return jerr(503, "not_enabled", "face search is disabled (visual_memory.faces.enabled is false)");
+    if (!a.face_index || !a.face_index->is_open()) return jerr(503, "store_unavailable", "faces.db is not available: " + (a.face_reason.empty() ? std::string("not opened") : a.face_reason));
+    fi = a.face_index.get();
+    return Response{200, "", "", ""};
+}
+// The models (detector, aligner, embedder) are needed for detect / search by box; they are loaded on first use.
+// REAL-MODEL POLICY, applied before anything is read or loaded: real models without allow_real_biometrics, a model outside the approved hash list, or an exhausted load-attempt
+// budget refuse every inference entry point (detect, search by box, indexing, backfill).
+Response faces_models_gate(App& a) {
+    if (!a.face_indexer) return jerr(503, "models_unavailable", "face models are not available: " + (a.face_reason.empty() ? std::string("backend '") + a.face_backend + "' is not usable in this build" : a.face_reason));
+    std::string kind, reason;
+    if (a.face_indexer->halted(kind, reason)) return kind == "approval" ? jerr(403, "biometrics_not_approved", reason) : kind == "model_not_approved" ? jerr(403, "model_not_approved", reason) : jerr(503, "models_unavailable", reason);
+    return Response{200, "", "", ""};
+}
+Response analyzer_refused(const std::string& refusal, const std::string& why) {
+    if (refusal == "approval") return jerr(403, "biometrics_not_approved", why);
+    if (refusal == "model_not_approved") return jerr(403, "model_not_approved", why);
+    return jerr(503, "models_unavailable", why);
+}
+// Strict request bodies: a field that is not listed is an error (a misspelt scope such as "pop_session_id" must never be silently ignored).
+std::string first_unknown_field(const json& j, std::initializer_list<const char*> allowed) {
+    for (auto it = j.begin(); it != j.end(); ++it) { bool ok = false; for (const char* k : allowed) if (it.key() == k) { ok = true; break; } if (!ok) return it.key(); }
+    return std::string();
+}
+Response unknown_field_error(const std::string& f) { return jerr(400, "unknown_field", "unknown request field '" + f.substr(0, 40) + "': refused (a field that is not recognised is never ignored)"); }
+
+Response handle_faces_status(App& a) {
+    json j = {{"label", kFaceLabel}, {"enabled", a.cfg.configured && a.cfg.faces.enabled}, {"backend", a.face_backend}, {"scope", "BrightSign display frames only (Weston/VOP2 output kept by Proof of Play); the audience camera is never used"},
+              {"reason", a.face_reason}};
+    const auto& F = a.cfg.faces;
+    j["config"] = {{"live_scan", F.live_scan}, {"session_scope_enabled", F.session_filter}, {"session_prefixes", F.session_prefixes}, {"live_session_filter", F.session_filter}, {"live_session_prefixes", F.session_prefixes},
+                   {"approved_detector_models", F.approved_detector_sha256.size()}, {"approved_embedder_models", F.approved_embedder_sha256.size()}, {"max_model_load_attempts", F.max_model_load_attempts}, {"frames_per_minute", F.frames_per_minute}, {"queue_depth", F.queue_depth}, {"max_backfill_frames", F.max_backfill_frames},
+                   {"scheduler", F.legacy_newest_first_scan ? "legacy" : "fair"}, {"max_pending_per_session", F.max_pending_per_session}, {"max_tracked_sessions", F.max_tracked_sessions}, {"stale_ttl_s", F.stale_ttl_s}, {"discovery_interval_ms", F.discovery_interval_ms}, {"discovery_floor_lag_s", F.discovery_floor_lag_s}, {"discovery_overlap_s", F.discovery_overlap_s},
+                   {"min_similarity_floor", F.min_similarity_floor}, {"min_face_px", F.min_face_px}, {"min_det_score", F.min_det_score}, {"min_sharpness", F.min_sharpness}, {"max_faces_per_frame", F.max_faces_per_frame},
+                   {"embedding_retention_hours", F.embedding_retention_hours}, {"crop_retention_hours", F.crop_retention_hours}, {"max_faces", F.max_faces},
+                   {"allow_real_biometrics", F.allow_real_biometrics},
+                   {"note", "quality limits are provisional and uncalibrated until evaluated on approved media"}};
+    if (!j["enabled"].get<bool>()) return jok(j);
+    FaceIndex* fi = nullptr; Response g = faces_gate(a, fi);
+    if (!fi) { j["available"] = false; j["reason"] = json::parse(g.body, nullptr, false).value("message", std::string()); return jok(j); }
+    const FaceIndexSummary s = fi->summary();
+    j["available"] = true;
+    json rr = json::object(); for (const auto& kv : s.reject_reasons) rr[kv.first] = kv.second;
+    json models = json::array();
+    for (const auto& m : s.models) models.push_back({{"model_id", m.model_id}, {"detector", m.detector.name + " " + m.detector.version}, {"detector_sha256", m.detector.sha256},
+        {"detector_mode", m.detector_mode}, {"embedder", m.embedder.name + " " + m.embedder.version}, {"embedder_sha256", m.embedder.sha256}, {"aligner", m.aligner}, {"preprocessing", m.space.preprocessing},
+        {"dimension", m.space.dimension}, {"metric", m.space.metric}, {"synthetic", m.synthetic}});
+    j["index"] = {{"faces", s.faces}, {"synthetic_faces", s.synthetic_faces}, {"frames_processed", s.frames_processed}, {"frames_with_faces", s.frames_with_faces},
+                  {"frames_image_unavailable", s.frames_image_unavailable}, {"frames_failed", s.frames_failed}, {"faces_found", s.faces_found}, {"faces_rejected", s.faces_rejected},
+                  {"reject_reasons", rr}, {"crops_retained", s.crops_retained}, {"crops_expired", s.crops_expired}, {"crop_bytes", s.crop_bytes}, {"vector_bytes", s.vector_bytes},
+                  {"db_bytes", s.db_bytes}, {"oldest_capture_utc_ms", s.oldest_capture_utc_ms}, {"newest_capture_utc_ms", s.newest_capture_utc_ms},
+                  {"last_processed_utc_ms", s.last_processed_utc_ms}, {"schema_version", s.schema_version}, {"models", models}};
+    uint64_t stored = 0, with_image = 0; if (a.disp_src) a.disp_src->counts(stored, with_image);
+    j["display_frames"] = {{"stored", stored}, {"with_retained_jpeg", with_image}, {"available", a.disp_src != nullptr}};
+    if (a.face_indexer) {
+        const FaceIndexerStats st = a.face_indexer->stats();
+        json ir = json::object(); for (const auto& kv : st.reject_reasons) ir[kv.first] = kv.second;
+        j["indexer"] = {{"running", true}, {"state", st.state}, {"last_error", st.last_error}, {"biometric_blocked", st.biometric_blocked}, {"live_scan", st.live_scan},
+            {"frames_per_minute", st.frames_per_minute}, {"queue_depth", st.queue_depth}, {"queue_capacity", st.queue_capacity},
+            {"frames_processed", st.frames_processed}, {"frames_with_faces", st.frames_with_faces}, {"faces_found", st.faces_found}, {"faces_indexed", st.faces_indexed},
+            {"faces_rejected", st.faces_rejected}, {"faces_duplicate", st.faces_duplicate}, {"reject_reasons", ir}, {"frames_image_unavailable", st.frames_image_unavailable},
+            {"frames_failed", st.frames_failed}, {"skipped_stale", st.skipped_stale}, {"frames_filtered", st.frames_filtered}, {"dropped_queue_full", st.dropped_queue_full}, {"detector_errors", st.detector_errors},
+            {"embedder_errors", st.embedder_errors}, {"db_errors", st.db_errors}, {"avg_detect_ms", st.avg_detect_ms}, {"avg_align_ms", st.avg_align_ms}, {"avg_embed_ms", st.avg_embed_ms},
+            {"avg_frame_total_ms", st.avg_frame_total_ms}, {"cursor_utc_ms", st.cursor_utc_ms}, {"detector", st.detector}, {"embedder", st.embedder}, {"aligner", st.aligner},
+            {"synthetic", st.synthetic}, {"dimension", st.dimension}, {"store_state", st.store_state},
+            {"backfill", {{"state", st.backfill_state}, {"total", st.backfill_total}, {"done", st.backfill_done}, {"indexed", st.backfill_indexed}, {"failed", st.backfill_failed},
+                          {"started_utc_ms", st.backfill_started_utc_ms}, {"finished_utc_ms", st.backfill_finished_utc_ms}}},
+            {"pruned_faces", st.pruned_faces}, {"frames_suppressed", st.frames_suppressed}, {"vacuums", st.vacuums}, {"reconciled_removed_frames", st.reconciled_removed_frames}, {"last_housekeeping_utc_ms", st.last_housekeeping_utc_ms},
+            {"frames_reindexed", st.frames_reindexed}, {"faces_replaced", st.faces_replaced}, {"models_loaded", st.models_loaded}, {"model_loads", st.model_loads}, {"model_unloads", st.model_unloads},
+            {"detector_mode", st.detector_mode}, {"model_id", st.model_id},
+            {"frames_out_of_scope", st.frames_out_of_scope}, {"backfill_refused_scope", st.backfill_refused_scope}, {"halted", st.halted}, {"halted_kind", st.halted_kind}, {"halted_reason", st.halted_reason},
+            {"model_load_failures", st.model_load_failures},
+            {"scheduler", st.scheduler}, {"frames_discovered", st.frames_discovered}, {"frames_skipped_rate", st.frames_skipped_rate}, {"frames_expired", st.frames_expired},
+            {"sessions_tracked", st.sessions_tracked}, {"sessions_evicted", st.sessions_evicted}, {"discovery_runs", st.discovery_runs}, {"discovery_floor_advances", st.discovery_floor_advances},
+            {"frames_already_done", st.frames_already_done}, {"frames_shared_evidence", st.frames_shared_evidence}, {"discovery_rows", st.discovery_rows}, {"discovery_rows_max", st.discovery_rows_max}, {"recent_tracked", st.recent_tracked}};
+        // bounded per-session view (at most max_tracked_sessions entries) and per-phase timings of the last 512 frames; no image content, no biometric data
+        json sj = json::array();
+        for (const auto& x : st.sessions)
+            sj.push_back({{"session_id", x.session_id}, {"frames_discovered", x.frames_discovered}, {"frames_indexed", x.frames_indexed}, {"frames_with_faces", x.frames_with_faces},
+                          {"frames_quality_rejected", x.frames_quality_rejected}, {"frames_failed", x.frames_failed}, {"frames_pending", x.frames_pending}, {"frames_skipped_rate", x.frames_skipped_rate},
+                          {"frames_expired", x.frames_expired}, {"faces_indexed", x.faces_indexed}, {"faces_rejected", x.faces_rejected}, {"first_seen_utc_ms", x.first_seen_utc_ms},
+                          {"last_indexed_utc_ms", x.last_indexed_utc_ms > 0 ? json(x.last_indexed_utc_ms) : json(nullptr)}});
+        j["indexer"]["sessions"] = sj;
+        json pj = json::array();
+        for (const auto& x : st.phases) pj.push_back({{"phase", x.name}, {"count", x.count}, {"window", x.window}, {"p50_ms", x.p50}, {"p95_ms", x.p95}, {"p99_ms", x.p99}, {"max_ms", x.max}, {"mean_ms", x.mean}});
+        j["indexer"]["phases"] = pj;
+        json slow = json::array();
+        for (const auto& x : st.slow_log) { json ph = json::object(); for (const auto& kv : x.phases) ph[kv.first] = kv.second; slow.push_back({{"utc_ms", x.utc_ms}, {"total_ms", x.total_ms}, {"dominant_phase", x.dominant_phase}, {"dominant_ms", x.dominant_ms}, {"phases_ms", ph}}); }
+        j["indexer"]["slow_frames"] = st.slow_frames; j["indexer"]["slow_frame_ms"] = st.slow_frame_ms; j["indexer"]["slow_frame_log"] = slow;
+    } else j["indexer"] = {{"running", false}};
+    Response r = jok(j); r.cache = "no-store"; return r;
+}
+
+// Reads the frame named in a request body into `jpeg`; on failure returns the error response.
+Response face_read_frame(App& a, const json& j, std::string& kind, int64_t& id, ObjSrcFrame& sf, std::vector<uint8_t>& jpeg) {
+    DisplayObjectSource* d = nullptr; Response g = display_gate(a, d); if (!d) return g;
+    kind = display_kind_ok(j.contains("kind") && j["kind"].is_string() ? j["kind"].get<std::string>() : std::string("history"));
+    if (kind.empty()) return jerr(400, "invalid_argument", "kind must be history or checkpoint");
+    if (!get_int(j, "frame_id", id) || id < 1) return jerr(400, "invalid_argument", "frame_id required");
+    if (!d->get(kind, id, sf)) return jerr(404, "not_found", "no such display frame");
+    if (a.face_indexer && !a.face_indexer->session_in_scope(sf.session_id))       // the configured scope also bounds on-demand face detection: the picture is not read
+        return jerr(403, "session_not_authorised", "this frame's session is outside the configured face-search scope (visual_memory.faces.index_session_prefixes)");
+    std::string err; const int rc = d->read_jpeg(kind, id, jpeg, err);
+    if (rc == 2) return jerr(410, "image_expired", "the display frame JPEG was removed by retention; its metadata is kept");
+    if (rc == 3 || rc == 1) return jerr(404, "image_missing", "the display frame JPEG is missing or unreadable");
+    if (rc != 0) return jerr(500, "internal", "frame image failed");
+    return Response{200, "", "", ""};
+}
+
+Response analysis_failed(FaceAnalyzer::Status s, const std::string& err) {
+    if (s == FaceAnalyzer::Status::DecodeFailed) return jerr(422, "decode_failed", err);
+    if (s == FaceAnalyzer::Status::DetectorFailed) return jerr(503, "detector_failed", err);
+    return jerr(503, "models_unavailable", err);
+}
+
+// POST /api/vm/faces/detect {kind, frame_id} -> the detected faces of one stored display frame (boxes, landmarks, quality, usable/rejected)
+Response handle_faces_detect(App& a, const Request& rq) {
+    FaceIndex* fi = nullptr; Response g = faces_gate(a, fi); if (!fi) return g;
+    g = faces_models_gate(a); if (g.status != 200) return g;
+    json j; std::string why; if (!body_json(rq, j, why)) return jerr(400, "invalid_argument", why);
+    { const std::string u = first_unknown_field(j, {"kind", "frame_id"}); if (!u.empty()) return unknown_field_error(u); }
+    std::string kind; int64_t id = 0; ObjSrcFrame sf; std::vector<uint8_t> jpeg;
+    Response fr = face_read_frame(a, j, kind, id, sf, jpeg); if (fr.status != 200) return fr;
+    FaceAnalysis an; FaceAnalyzer::Status st = FaceAnalyzer::Status::Ok; std::string err;
+    std::string refusal;
+    if (!a.face_indexer->with_analyzer([&](FaceAnalyzer& az) { st = az.analyze_jpeg(jpeg, an, err, /*embed=*/true); }, why, &refusal)) return analyzer_refused(refusal, why);   // embed=true: "usable" means a valid embedding was produced (nothing is stored here)
+    if (st != FaceAnalyzer::Status::Ok) return analysis_failed(st, err);
+    json faces = json::array(); int i = 0; std::map<std::string, int> reasons;
+    for (const auto& o : an.faces) { faces.push_back(face_observation_json(o, i++)); if (!o.accepted) ++reasons[o.reject_reason]; }
+    json rj = json::object(); for (const auto& kv : reasons) rj[kv.first] = kv.second;
+    FaceFrameProgress prog; FaceFilter ff; ff.source_kind = kind; ff.frame_id = id; uint64_t indexed = 0; fi->list_faces(ff, 1, 0, false, &indexed);
+    Response r = jok({{"label", kFaceLabel}, {"frame", display_frame_json(sf)}, {"image", {{"width", an.image_width}, {"height", an.image_height}}}, {"faces", faces},
+                      {"counts", {{"detected", an.faces.size()}, {"usable", an.accepted()}, {"rejected", an.rejected()}, {"reject_reasons", rj}}},
+                      {"indexed_faces", indexed}, {"detect_ms", an.detect_ms},
+                      {"limits", {{"min_face_px", a.cfg.faces.min_face_px}, {"min_det_score", a.cfg.faces.min_det_score}, {"min_sharpness", a.cfg.faces.min_sharpness}}},
+                      {"synthetic", a.face_backend == "mock"}});
+    r.cache = "no-store"; return r;
+}
+
+json face_hit_json(const FaceHit& h) {
+    json j = face_region_json(h.region);
+    j["similarity"] = h.similarity; j["distance"] = h.distance; j["crop_available"] = h.crop_available; j["frame_available"] = h.frame_available;
+    return j;
+}
+
+bool face_search_options(const json& j, FaceSearchOptions& o, std::string& why) {
+    int64_t v;
+    o.top_k = 8;
+    if (j.contains("top_k")) { if (!get_int(j, "top_k", v) || v < 1 || v > 50) { why = "top_k must be 1..50"; return false; } o.top_k = static_cast<int>(v); }
+    if (j.contains("session_id") && j["session_id"].is_string()) o.pop_session_id = j["session_id"].get<std::string>().substr(0, 64);
+    if (j.contains("expected_media_id") && j["expected_media_id"].is_string()) o.expected_media_id = j["expected_media_id"].get<std::string>().substr(0, 64);
+    if (j.contains("source_type")) { const std::string t = j["source_type"].is_string() ? j["source_type"].get<std::string>() : std::string(); if (t != "display") { why = "face search is available for the display source only"; return false; } }
+    if (j.contains("source_kind") && j["source_kind"].is_string()) {
+        const std::string k = j["source_kind"].get<std::string>();
+        if (!k.empty() && display_kind_ok(k).empty()) { why = "source_kind must be history or checkpoint"; return false; }
+        o.source_kind = k;
+    }
+    if (j.contains("start")) { if (!get_int(j, "start", v) || v < 0) { why = "start must be UTC milliseconds"; return false; } o.start_utc_ms = v; }
+    if (j.contains("end")) { if (!get_int(j, "end", v) || v < 0) { why = "end must be UTC milliseconds"; return false; } o.end_utc_ms = v; }
+    if (o.start_utc_ms > 0 && o.end_utc_ms > 0 && o.end_utc_ms <= o.start_utc_ms) { why = "end must be after start"; return false; }
+    if (j.contains("min_similarity")) {
+        if (!j["min_similarity"].is_number()) { why = "min_similarity must be a number"; return false; }
+        const double m = j["min_similarity"].get<double>(); if (!(m >= -1.0 && m <= 1.0)) { why = "min_similarity must be -1..1"; return false; }
+        o.has_min_similarity = true; o.min_similarity = static_cast<float>(m);
+    }
+    return true;
+}
+
+// POST /api/vm/faces/search
+//   {face_id, ...}                           search by an already indexed face
+//   {kind, frame_id, x, y, w, h, ...}        search by a face box of a stored display frame (a detected box or a drawn ROI)
+// Optional: top_k, session_id, expected_media_id, source_kind, start, end, min_similarity, exclude_query (default true: the query frame's own faces are not returned).
+Response handle_faces_search(App& a, const Request& rq) {
+    FaceIndex* fi = nullptr; Response g = faces_gate(a, fi); if (!fi) return g;
+    json j; std::string why; if (!body_json(rq, j, why)) return jerr(400, "invalid_argument", why);
+    { const std::string u = first_unknown_field(j, {"face_id", "kind", "frame_id", "x", "y", "w", "h", "top_k", "session_id", "expected_media_id", "source_type", "source_kind", "start", "end", "min_similarity", "exclude_query"}); if (!u.empty()) return unknown_field_error(u); }
+    FaceSearchOptions opt; if (!face_search_options(j, opt, why)) return jerr(400, "invalid_argument", why);
+    // Owner-set display cut-off: hits below the floor are never returned, whatever the request asks for.
+    const float sim_floor = a.cfg.faces.min_similarity_floor;
+    if (sim_floor > 0.f && (!opt.has_min_similarity || opt.min_similarity < sim_floor)) { opt.has_min_similarity = true; opt.min_similarity = sim_floor; }
+    const bool exclude_query = !(j.contains("exclude_query") && j["exclude_query"].is_boolean() && !j["exclude_query"].get<bool>());
+    json query = json::object(); FaceSearchResult res; int64_t face_id = 0;
+    if (get_int(j, "face_id", face_id) && face_id > 0) {
+        FaceRegion q; if (!fi->get_face(face_id, q)) return jerr(404, "not_found", "no such indexed face");
+        if (exclude_query) { opt.exclude_frame_kind = q.source_kind; opt.exclude_frame_id = q.frame_id; }
+        res = fi->search_by_face(face_id, opt, a.disp_src.get());
+        query = {{"type", "indexed_face"}, {"face", face_region_json(q)}};
+    } else {
+        g = faces_models_gate(a); if (g.status != 200) return g;
+        std::string kind; int64_t id = 0; ObjSrcFrame sf; std::vector<uint8_t> jpeg;
+        Response fr = face_read_frame(a, j, kind, id, sf, jpeg); if (fr.status != 200) return fr;
+        Roi roi; if (!get_roi(j, roi, why)) return jerr(400, "invalid_argument", why);
+        if (roi.w < 1 || roi.h < 1) return jerr(400, "invalid_argument", "the selected box must have a positive width and height");
+        FaceObservation obs; FaceAnalyzer::Status st = FaceAnalyzer::Status::Ok; std::string err;
+        FaceSpace space; std::string refusal;
+        if (!a.face_indexer->with_analyzer([&](FaceAnalyzer& az) { st = az.analyze_roi(jpeg, roi, obs, err); }, why, &refusal)) return analyzer_refused(refusal, why);
+        if (st != FaceAnalyzer::Status::Ok) return analysis_failed(st, err);
+        query = {{"type", "display_frame_face"}, {"frame", display_frame_json(sf)}, {"requested_box", {{"x", roi.x}, {"y", roi.y}, {"w", roi.w}, {"h", roi.h}}},
+                 {"face", face_observation_json(obs, 0)},
+                 {"crop_url", "/api/vm/display-frames/" + kind + "/" + std::to_string(id) + "/crop?x=" + std::to_string(obs.face.x) + "&y=" + std::to_string(obs.face.y) +
+                              "&w=" + std::to_string(obs.face.w) + "&h=" + std::to_string(obs.face.h) + "&max=160"}};
+        if (!obs.accepted) {   // an explicit rejection, never a misleading match
+            Response r = jok({{"label", kFaceLabel}, {"status", "rejected"}, {"reason", obs.reject_reason}, {"reason_text", face_reject_text(obs.reject_reason)}, {"detail", obs.reject_detail},
+                              {"query", query}, {"hits", json::array()}, {"synthetic", a.face_backend == "mock"}});
+            r.cache = "no-store"; return r;
+        }
+        if (!a.face_indexer->space(space)) return jerr(503, "models_unavailable", "face models are not loaded");
+        if (exclude_query) { opt.exclude_frame_kind = kind; opt.exclude_frame_id = id; }
+        res = fi->search_by_vector(obs.embedding, space, opt, a.disp_src.get());
+    }
+    if (res.code == FaceSearchResult::Code::NoCompatibleIndex) return jerr(409, "incompatible_index", res.message);
+    if (res.code == FaceSearchResult::Code::InvalidVector) return jerr(422, "invalid_vector", res.message);
+    if (res.code == FaceSearchResult::Code::InvalidArgument) return jerr(400, "invalid_argument", res.message);
+    if (!res.ok()) return jerr(500, "internal", res.message);
+    json hits = json::array(); for (const auto& h : res.hits) hits.push_back(face_hit_json(h));
+    Response r = jok({{"label", kFaceLabel}, {"status", "ok"}, {"query", query}, {"hits", hits}, {"top_k", opt.top_k}, {"min_similarity_floor", sim_floor}, {"candidates", res.candidates}, {"index_size", res.index_size},
+                      {"elapsed_ms", res.elapsed_ms}, {"exclude_query", exclude_query}, {"synthetic", a.face_backend == "mock"},
+                      {"note", "Cosine similarity of face embeddings. A high score means the faces look alike to the model; it does not verify identity and no threshold has been calibrated."}});
+    r.cache = "no-store"; return r;
+}
+
+Response handle_faces_list(App& a, const Request& rq) {
+    FaceIndex* fi = nullptr; Response g = faces_gate(a, fi); if (!fi) return g;
+    FaceFilter f; int64_t v, lim = 24, off = 0;
+    if (rq.query.count("session_id")) f.pop_session_id = rq.query.at("session_id").substr(0, 64);
+    if (rq.query.count("expected_media_id")) f.expected_media_id = rq.query.at("expected_media_id").substr(0, 64);
+    if (rq.query.count("kind")) { f.source_kind = display_kind_ok(rq.query.at("kind")); if (f.source_kind.empty()) return jerr(400, "invalid_argument", "kind must be history or checkpoint"); }
+    if (rq.query.count("frame_id") && parse_i64(rq.query.at("frame_id"), v) && v > 0) f.frame_id = v;
+    if (rq.query.count("start") && parse_i64(rq.query.at("start"), v)) f.start_utc_ms = v;
+    if (rq.query.count("end") && parse_i64(rq.query.at("end"), v)) f.end_utc_ms = v;
+    if (rq.query.count("limit") && (!parse_i64(rq.query.at("limit"), lim) || lim < 1 || lim > 100)) return jerr(400, "invalid_argument", "limit must be 1..100");
+    if (rq.query.count("offset") && (!parse_i64(rq.query.at("offset"), off) || off < 0)) return jerr(400, "invalid_argument", "offset must be >= 0");
+    uint64_t total = 0; const auto rows = fi->list_faces(f, static_cast<int>(lim), static_cast<int>(off), true, &total);
+    json arr = json::array(); for (const auto& r : rows) arr.push_back(face_region_json(r));
+    Response r = jok({{"label", kFaceLabel}, {"total", total}, {"limit", lim}, {"offset", off}, {"faces", arr}}); r.cache = "no-store"; return r;
+}
+
+Response handle_face_detail(App& a, int64_t id) {
+    FaceIndex* fi = nullptr; Response g = faces_gate(a, fi); if (!fi) return g;
+    FaceRegion f; if (!fi->get_face(id, f)) return jerr(404, "not_found", "no such indexed face");
+    json j = face_region_json(f); j["label"] = kFaceLabel;
+    ObjSrcFrame sf; std::string e;
+    if (a.disp_src && a.disp_src->ensure_open(e) && a.disp_src->get(f.source_kind, f.frame_id, sf)) j["frame_available"] = sf.image_available; else j["frame_available"] = false;
+    Response r = jok(j); r.cache = "no-store"; return r;
+}
+
+Response handle_face_image(App& a, int64_t id) {
+    FaceIndex* fi = nullptr; Response g = faces_gate(a, fi); if (!fi) return g;
+    std::vector<uint8_t> out; std::string err; const int rc = fi->stored_crop_jpeg(id, out, err);
+    if (rc == 1) return jerr(404, "not_found", "no such indexed face");
+    if (rc == 2) return jerr(410, "image_expired", err + "; the embedding, box and timestamp are retained until the embedding retention ends");
+    if (rc != 0) return jerr(404, "image_missing", err);
+    Response r; r.ctype = "image/jpeg"; r.cache = "private, max-age=60"; r.body.assign(reinterpret_cast<const char*>(out.data()), out.size()); return r;
+}
+
+// POST /api/vm/faces/backfill {session_id (REQUIRED), limit, kind, mode, start, end, frame_ids, retry_failed}
+// FAIL CLOSED: the request names ONE exact Proof-of-Play session; there is no "all sessions" form. A missing, empty, malformed, unknown-field or out-of-scope request is refused
+// (400/403) before anything is queued; the indexer enforces the same scope again for every frame.
+Response handle_faces_backfill(App& a, const Request& rq) {
+    FaceIndex* fi = nullptr; Response g = faces_gate(a, fi); if (!fi) return g;
+    g = faces_models_gate(a); if (g.status != 200) return g;
+    json j; std::string why;
+    if (rq.body.empty()) return jerr(400, "scope_required", "a backfill needs a JSON body naming the session: {\"session_id\": \"<exact id>\"}");
+    if (!body_json(rq, j, why)) return jerr(400, "invalid_argument", why);
+    { const std::string u = first_unknown_field(j, {"session_id", "limit", "kind", "mode", "start", "end", "frame_ids", "retry_failed"}); if (!u.empty()) return unknown_field_error(u); }
+    if (!j.contains("session_id") || !j["session_id"].is_string() || j["session_id"].get<std::string>().empty())
+        return jerr(400, "scope_required", "session_id is required: a backfill is always limited to one exact Proof-of-Play session (there is no way to index every session)");
+    FaceBackfillRequest br; int64_t v;
+    br.pop_session_id = j["session_id"].get<std::string>();
+    if (br.pop_session_id.size() > 64) return jerr(400, "invalid_argument", "session_id is longer than 64 characters");
+    br.limit = 50;
+    if (j.contains("limit")) { if (!get_int(j, "limit", v) || v < 1 || v > 500) return jerr(400, "invalid_argument", "limit must be 1..500"); br.limit = static_cast<int>(v); }
+    if (j.contains("start")) { if (!get_int(j, "start", v) || v < 0) return jerr(400, "invalid_argument", "start must be UTC milliseconds"); br.start_utc_ms = v; }
+    if (j.contains("end")) { if (!get_int(j, "end", v) || v < 0) return jerr(400, "invalid_argument", "end must be UTC milliseconds"); br.end_utc_ms = v; }
+    if (j.contains("kind")) { br.kind = display_kind_ok(j["kind"].is_string() ? j["kind"].get<std::string>() : std::string()); if (br.kind.empty()) return jerr(400, "invalid_argument", "kind must be history or checkpoint"); }
+    if (j.contains("retry_failed")) { if (!j["retry_failed"].is_boolean()) return jerr(400, "invalid_argument", "retry_failed must be true or false"); br.retry_failed = j["retry_failed"].get<bool>(); }
+    if (j.contains("mode")) {     // new (default) | retry | reindex: bounded by `limit`, never creating duplicate observations
+        const std::string m = j["mode"].is_string() ? j["mode"].get<std::string>() : std::string();
+        if (m == "new") br.mode = FaceBackfillRequest::Mode::New; else if (m == "retry") br.mode = FaceBackfillRequest::Mode::Retry; else if (m == "reindex") br.mode = FaceBackfillRequest::Mode::Reindex;
+        else return jerr(400, "invalid_argument", "mode must be new, retry or reindex");
+    }
+    if (j.contains("frame_ids")) {
+        if (!j["frame_ids"].is_array()) return jerr(400, "invalid_argument", "frame_ids must be an array of positive integers");
+        for (const auto& x : j["frame_ids"]) { if (!x.is_number_integer() || x.get<int64_t>() < 1) return jerr(400, "invalid_argument", "frame_ids must be positive integers"); br.frame_ids.push_back(x.get<int64_t>()); }
+        if (br.frame_ids.size() > 500) return jerr(400, "invalid_argument", "at most 500 frame_ids");
+        if (br.frame_ids.empty()) return jerr(400, "invalid_argument", "frame_ids is empty (omit it to backfill the session's unprocessed frames)");
+    }
+    if (a.face_indexer && !a.face_indexer->session_in_scope(br.pop_session_id))
+        return jerr(403, "session_not_authorised", "session '" + br.pop_session_id.substr(0, 64) + "' is outside the configured indexing scope (visual_memory.faces.index_session_prefixes)");
+    std::string err;
+    if (!a.face_indexer->request_backfill(br, err)) return jerr(err.find("exact id") != std::string::npos ? 400 : err.find("outside the configured") != std::string::npos ? 403 : 409, "backfill_refused", err);
+    return jok({{"status", "queued"}, {"session_id", br.pop_session_id}, {"limit", br.limit}, {"mode", br.mode == FaceBackfillRequest::Mode::Reindex ? "reindex" : br.mode == FaceBackfillRequest::Mode::Retry ? "retry" : "new"},
+                {"note", "bounded backfill of the stored display frames of this one session; poll /api/vm/faces/status"}});
+}
+
+// POST /api/vm/faces/purge {session_id}  or  {all: true, confirm: "delete all face data"}  -> deletes face observations (rows, vectors, crops, progress). Never touches a source frame.
+Response handle_faces_purge(App& a, const Request& rq) {
+    FaceIndex* fi = nullptr; Response g = faces_gate(a, fi); if (!fi) return g;
+    json j; std::string why; if (!body_json(rq, j, why)) return jerr(400, "invalid_argument", why);
+    FacePruneResult r;
+    // AUTHORISATION. Only the read-only preview of a session purge (lifecycle form with dry_run true, the default) is open to a dashboard user. Everything that deletes
+    // (session purge, wipe-all, retire superseded models, the legacy session delete) needs the administrator credential in the X-VM-Admin-Token header: a hash of it is configured
+    // in visual_memory.faces.purge.admin_token_sha256, and when no hash is configured these operations are DISABLED. The "confirm" phrase only guards against accidents; it is never
+    // an authorisation, a cookie never carries the credential (so a cross-site request cannot), and the token is never logged or echoed.
+    {
+        const bool lifecycle_form = j.contains("session_id") && j["session_id"].is_string() && (j.contains("scope") || j.contains("dry_run") || j.contains("approval_ref") || j.contains("reason") || j.contains("suppress"));
+        const bool preview_only = lifecycle_form && j.value("dry_run", true);
+        if (!preview_only) {
+            const std::string sid = j.contains("session_id") && j["session_id"].is_string() ? j["session_id"].get<std::string>().substr(0, 64) : std::string();
+            const std::string what = j.value("all", false) ? "purge_all" : (j.value("superseded_models", false) ? "purge_superseded_models" : "purge_session");
+            auto deny = [&](const char* code, const char* msg) { if (a.face_purger) a.face_purger->record_denied(sid, what, code); return jerr(403, code, msg); };
+            if (a.cfg.faces.admin_token_sha256.empty()) return deny("admin_disabled", "destructive face-data operations are disabled: no administrator credential is configured (visual_memory.faces.purge.admin_token_sha256)");
+            const auto it = rq.headers.find("x-vm-admin-token");
+            if (it == rq.headers.end() || !admin_token_matches(it->second, a.cfg.faces.admin_token_sha256)) return deny("admin_required", "administrator credential required (X-VM-Admin-Token); the confirmation phrase is not an authorisation");
+        }
+    }
+    // Lifecycle purge of ONE Proof-of-Play session: DRY RUN by default; scope faces | faces+history | faces+history+checkpoints; evidence is released only with an approval
+    // reference and under the evidence policy; the session is tombstoned so the indexer cannot re-create the face data; journaled and audited; no VACUUM here.
+    if (j.contains("session_id") && j["session_id"].is_string() && (j.contains("scope") || j.contains("dry_run") || j.contains("approval_ref") || j.contains("reason") || j.contains("suppress"))) {
+        if (!a.face_purger) return jerr(503, "store_unavailable", "the session purger is not available");
+        SessionPurgeRequest q; q.session_id = j["session_id"].get<std::string>().substr(0, 64);
+        if (!parse_scope(j.value("scope", std::string("faces")), q.scope)) return jerr(400, "invalid_argument", "scope must be faces, faces+history or faces+history+checkpoints");
+        q.dry_run = j.value("dry_run", true); q.suppress = j.value("suppress", true);
+        q.reason = j.value("reason", std::string()).substr(0, 200); q.approval_ref = j.value("approval_ref", std::string()).substr(0, 200);
+        if (!q.dry_run && j.value("confirm", std::string()) != "purge session") return jerr(400, "invalid_argument", "a real purge needs \"confirm\": \"purge session\" (omit dry_run or set it true for the preview)");
+        const SessionPurgeReport rep = a.face_purger->execute(q, face_evidence_policy(a));
+        if (rep.state == "failed" && !rep.plan.valid) return jerr(400, "invalid_argument", rep.error);
+        return jok(purge_report_json(rep));
+    }
+    if (j.contains("session_id") && j["session_id"].is_string() && !j["session_id"].get<std::string>().empty()) r = fi->delete_session(j["session_id"].get<std::string>().substr(0, 64));
+    else if (j.value("superseded_models", false)) {          // retire the faces of every model except the one currently loaded (after a model change)
+        const int64_t cur = a.face_indexer ? a.face_indexer->model_id() : 0;
+        FaceSpace sp; if (cur <= 0 && !(a.face_indexer && a.face_indexer->space(sp))) return jerr(409, "no_current_model", "the current face model is not known yet (nothing was loaded); nothing is deleted");
+        const FaceIndexSummary sm = fi->summary();
+        for (const auto& m : sm.models) if (m.model_id != cur) { const FacePruneResult x = fi->delete_model(m.model_id); r.faces_removed += x.faces_removed; r.crops_removed += x.crops_removed; r.bytes_freed += x.bytes_freed; }
+    }
+    else if (j.value("all", false) && j.value("confirm", std::string()) == "delete all face data") r = fi->delete_all();
+    else return jerr(400, "invalid_argument", "give a session_id, {\"superseded_models\": true}, or {\"all\": true, \"confirm\": \"delete all face data\"}");
+    // secure_delete has already zeroed the deleted rows in place. VACUUM only shrinks the file (it rewrites the whole database under an exclusive lock): it runs for the explicit
+    // wipe-everything operations, never after a single-session deletion (housekeeping vacuums later, only when enough free pages have accumulated).
+    const bool whole = j.value("all", false) || j.value("superseded_models", false);
+    std::string ve; const bool vac = whole ? fi->vacuum(ve) : false;
+    return jok({{"status", "deleted"}, {"faces_removed", r.faces_removed}, {"crops_removed", r.crops_removed}, {"bytes_freed", r.bytes_freed}, {"vacuumed", vac}});
+}
+
 Response route(App& a, const Request& rq, int fd) {
     const std::string& p = rq.path;
     if (p.rfind("/api/display/", 0) == 0) return route_display(a, rq);
@@ -1713,6 +2294,26 @@ Response route(App& a, const Request& rq, int fd) {
         if (!parse_i64(rest, id) || id < 1) return jerr(400, "invalid_argument", "bad object id");
         if (tail.empty()) return handle_object_detail(a, id);
         if (tail == "image") return handle_object_image(a, id, rq);
+        return jerr(404, "not_found", "unknown route");
+    }
+    if (sub == "faces/status") return get ? handle_faces_status(a) : jerr(405, "method_not_allowed", "GET only");
+    if (sub == "faces/detect") return post ? handle_faces_detect(a, rq) : jerr(405, "method_not_allowed", "POST only");
+    if (sub == "faces/search") return post ? handle_faces_search(a, rq) : jerr(405, "method_not_allowed", "POST only");
+    if (sub == "faces/backfill") return post ? handle_faces_backfill(a, rq) : jerr(405, "method_not_allowed", "POST only");
+    if (sub == "faces/purge") return post ? handle_faces_purge(a, rq) : jerr(405, "method_not_allowed", "POST only");
+    if (sub == "faces/backfill/cancel") {
+        if (!post) return jerr(405, "method_not_allowed", "POST only");
+        if (!a.face_indexer) return jerr(503, "not_enabled", "face indexing is not running");
+        a.face_indexer->cancel_backfill(); return jok({{"status", "cancel_requested"}});
+    }
+    if (sub == "faces") return get ? handle_faces_list(a, rq) : jerr(405, "method_not_allowed", "GET only");
+    if (sub.rfind("faces/", 0) == 0) {
+        if (!get) return jerr(405, "method_not_allowed", "GET only");
+        std::string rest = sub.substr(6), tail; const size_t sl = rest.find('/');
+        if (sl != std::string::npos) { tail = rest.substr(sl + 1); rest = rest.substr(0, sl); }
+        int64_t id; if (!parse_i64(rest, id) || id < 1) return jerr(400, "invalid_argument", "bad face id");
+        if (tail.empty()) return handle_face_detail(a, id);
+        if (tail == "image") return handle_face_image(a, id);
         return jerr(404, "not_found", "unknown route");
     }
     if (sub == "display-frames") return get ? handle_display_frames(a, rq) : jerr(405, "method_not_allowed", "GET only");
@@ -1762,8 +2363,32 @@ void serve_conn(App& a, int fd) {
 
 } // namespace
 
+// P1 (docs/FACE_P1_MEMORY_INVESTIGATION.md): glibc's DYNAMIC mmap/trim thresholds let every per-connection thread arena keep ~3x the largest buffer it ever freed (8 arenas x 15 MB on the XT5).
+// Fixing the thresholds disables the dynamic ratchet (glibc: setting M_MMAP_THRESHOLD turns dynamic adjustment off): multi-MB buffers are mmapped and returned on free, arenas are trimmed.
+// Precedence (glibc 2.31, the player's): the MALLOC_* variables and the glibc.malloc.* tunables are read once at malloc initialisation; mallopt() called later overwrites them (last write wins).
+// So each setting is skipped when the operator set it (MALLOC_* or glibc.malloc.* in the tunables variable), and --no-malloc-tune skips all three (diagnostic / A-B switch). Every call's result is logged.
+void apply_malloc_tuning(int argc, char** argv) {
+    g_malloc_report = {{"tuning", "tuned"}, {"settings", json::array()}};
+    for (int i = 1; i < argc; ++i)
+        if (std::string(argv[i]) == "--no-malloc-tune") { g_malloc_report["tuning"] = "disabled"; std::fprintf(stderr, "vm_api_server: malloc tuning disabled by --no-malloc-tune (glibc defaults)\n"); return; }
+    const char* gt = std::getenv("GLIBC_TUNABLES");
+    const std::string tunables = gt ? gt : "";
+    struct S { const char* env; const char* tunable; int param; int value; const char* name; };
+    const S settings[] = {{"MALLOC_MMAP_THRESHOLD_", "glibc.malloc.mmap_threshold", M_MMAP_THRESHOLD, 512 * 1024, "M_MMAP_THRESHOLD"},
+                          {"MALLOC_TRIM_THRESHOLD_", "glibc.malloc.trim_threshold", M_TRIM_THRESHOLD, 1024 * 1024, "M_TRIM_THRESHOLD"},
+                          {"MALLOC_ARENA_MAX", "glibc.malloc.arena_max", M_ARENA_MAX, 8, "M_ARENA_MAX"}};
+    for (const S& x : settings) {
+        json e = {{"name", x.name}, {"candidate_value", x.value}};
+        if (std::getenv(x.env) || tunables.find(x.tunable) != std::string::npos) { e["source"] = "operator"; e["applied"] = false; std::fprintf(stderr, "vm_api_server: %s left to the operator's environment setting\n", x.name); }
+        else if (::mallopt(x.param, x.value) != 1) { e["source"] = "tuning"; e["applied"] = false; std::fprintf(stderr, "vm_api_server: WARNING mallopt(%s, %d) failed; glibc default kept\n", x.name, x.value); }
+        else { e["source"] = "tuning"; e["applied"] = true; std::fprintf(stderr, "vm_api_server: mallopt(%s, %d) applied\n", x.name, x.value); }
+        g_malloc_report["settings"].push_back(e);
+    }
+}
+
 int main(int argc, char** argv) {
     ::prctl(PR_SET_NAME, "vm_api_server", 0, 0, 0);      // an in-place restart (execv of /proc/self/exe) would otherwise be called "exe" and vanish from /api/pop/system
+    apply_malloc_tuning(argc, argv);                      // first thing: before App, any worker thread or large buffer exists
     App app;
     int port = 20310;
     std::string cfg_path;
@@ -1779,8 +2404,10 @@ int main(int argc, char** argv) {
         else if (a == "--base-dir") app.base_dir = next();
         else if (a == "--provider") app.provider_kind = next();      // auto | mock (dev/tests only)
         else if (a == "--detector") app.detector_kind = next();      // auto | mock (dev/tests only)
+        else if (a == "--face-backend") app.face_backend_override = next();   // mock (synthetic marker detector + mock embedder; dev/tests only)
         else if (a == "--root") { app.cfg.storage_root = next(); }   // dev: bypass config
         else if (a == "--no-reexec") no_reexec = true;               // do not restart in place when the config file changes
+        else if (a == "--no-malloc-tune") {}                         // handled by apply_malloc_tuning() before anything else (diagnostic / A-B switch)
         else { std::fprintf(stderr, "usage: vm_api_server --config <argus-config.json> [--port N] [--status-file F] [--base-dir D] [--provider auto|mock]\n"); return 2; }
     }
     if (!cfg_path.empty()) { const std::string root = app.cfg.storage_root; app.cfg = load_cfg(cfg_path); if (!root.empty()) app.cfg.storage_root = root; }
@@ -1821,7 +2448,7 @@ int main(int argc, char** argv) {
         if (app.display) app.pop->set_display(app.display.get());
         std::string perr;
         if (!app.pop->start(perr)) { std::fprintf(stderr, "vm_api_server: Proof of Play store unavailable: %s\n", perr.c_str()); app.pop.reset(); }
-        else if (app.cfg.objects_enabled) app.disp_src = std::make_unique<DisplayObjectSource>(app.pop->store());   // D4: Weston/VOP2 frames as an object source
+        else if (app.cfg.objects_enabled || app.cfg.faces.enabled) app.disp_src = std::make_unique<DisplayObjectSource>(app.pop->store());   // D4 / faces: Weston/VOP2 frames as a read-only frame source
     }
 
     if (app.cfg.configured && app.cfg.objects_enabled && app.cfg.embedding && app.cfg.auto_objects.enabled) {   // D4 automatic object indexing worker
@@ -1852,6 +2479,138 @@ int main(int argc, char** argv) {
                 std::fprintf(stderr, "vm_api_server: automatic object indexing enabled (sources=%zu classes=%zu camera_live=%d display_live=%d conf>=%.2f)\n", srcs.size(), A.class_ids.size(),
                              A.camera_enabled && A.live_scan, A.display_enabled && A.display_live_scan, A.min_confidence);
             }
+        }
+    }
+
+    if (app.cfg.configured && app.cfg.faces.enabled) {                          // Face Similarity Search (display frames only; disabled unless configured)
+        const auto& F = app.cfg.faces;
+        app.face_backend = app.face_backend_override.empty() ? F.backend : app.face_backend_override;
+        FaceIndexConfig fc;
+        fc.root_directory = F.storage_root.empty() ? app.cfg.storage_root + "/faces" : F.storage_root;
+        fc.embedding_retention_hours = F.embedding_retention_hours; fc.crop_retention_hours = F.crop_retention_hours; fc.max_faces = F.max_faces;
+        fc.max_crop_bytes = F.max_crop_mb << 20; fc.allow_real_biometrics = F.allow_real_biometrics; fc.max_observation_age_hours = F.max_observation_age_hours;
+        app.face_index = std::make_unique<FaceIndex>(fc);
+        std::string fe;
+        if (!app.face_index->open(fe)) { app.face_reason = "faces.db could not be opened: " + fe; std::fprintf(stderr, "vm_api_server: %s\n", app.face_reason.c_str()); app.face_index.reset(); }
+        else {
+            app.face_purger = std::make_unique<SessionPurger>(app.face_index.get(), app.pop ? &app.pop->store() : nullptr, fc.root_directory + "/purge");
+            const int rec = app.face_purger->recover(face_evidence_policy(app));                 // roll forward a purge that a restart interrupted
+            if (rec > 0) std::fprintf(stderr, "vm_api_server: face purge: completed %d interrupted session purge(s) from the journal\n", rec);
+        }
+        if (app.face_index) {
+            RetentionSettings rs; rs.face_embedding_hours = F.embedding_retention_hours; rs.face_crop_hours = F.crop_retention_hours; rs.face_max_age_from_capture_hours = F.max_observation_age_hours;
+            rs.pop_history_jpeg_hours = app.cfg.pop.history.jpeg_retention_days * 24; rs.pop_history_meta_hours = app.cfg.pop.history.metadata_retention_days * 24; rs.pop_checkpoint_image_hours = app.cfg.pop.evidence_retention_days * 24;
+            for (const auto& f : check_retention_consistency(rs)) std::fprintf(stderr, "vm_api_server: face retention warning: %s\n", f.c_str());
+        }
+        if (!app.face_index) {}
+        else if (!app.disp_src) { app.face_reason = "Proof of Play is not enabled: there are no display frames to index"; std::fprintf(stderr, "vm_api_server: face search: %s\n", app.face_reason.c_str()); }
+#ifdef ARGUS_TEST_BACKENDS
+        // "fake-real" is a TEST-ONLY backend (only in a build with ENABLE_TEST_BACKENDS, reachable only through the --face-backend command-line option, never from the configuration file):
+        // synthetic models that identify themselves as REAL (is_mock false, a file hash), so the approval / hash-allow-list / release behaviour of the real path can be tested on a host. It reads no model file.
+        else if (app.face_backend == "mock" || (app.face_backend == "fake-real" && !app.face_backend_override.empty())) {
+            const bool fake_real = app.face_backend == "fake-real";
+#else
+        else if (app.face_backend == "mock") {
+            const bool fake_real = false;
+#endif
+            FaceIndexerConfig xc; xc.live_scan = F.live_scan; xc.session_filter = F.session_filter; xc.session_prefixes = F.session_prefixes; xc.approved_detector_sha256 = F.approved_detector_sha256; xc.approved_embedder_sha256 = F.approved_embedder_sha256; xc.max_model_load_attempts = F.max_model_load_attempts; xc.model_load_backoff_ms = F.model_load_backoff_ms; xc.frames_per_minute = F.frames_per_minute; xc.queue_depth = F.queue_depth; xc.max_backfill_frames = F.max_backfill_frames; xc.max_pending_per_session = F.max_pending_per_session; xc.max_tracked_sessions = F.max_tracked_sessions; xc.stale_ttl_s = F.stale_ttl_s; xc.discovery_interval_ms = F.discovery_interval_ms; xc.discover_batch = F.discover_batch; xc.legacy_newest_first_scan = F.legacy_newest_first_scan; xc.slow_frame_ms = F.slow_frame_ms; xc.discovery_floor_lag_s = F.discovery_floor_lag_s; xc.discovery_overlap_s = F.discovery_overlap_s;
+            xc.backfill_pause_ms = F.backfill_pause_ms; xc.housekeeping_interval_s = F.housekeeping_interval_s; xc.idle_unload_s = F.idle_unload_s; xc.max_attempts = F.max_attempts; xc.vacuum_min_interval_s = F.vacuum_min_interval_s; xc.vacuum_min_free_ratio = F.vacuum_min_free_ratio; xc.vacuum_min_free_bytes = F.vacuum_min_free_mb << 20;
+            xc.quality.min_face_px = F.min_face_px; xc.quality.min_det_score = F.min_det_score; xc.quality.min_sharpness = F.min_sharpness; xc.quality.max_faces_per_frame = F.max_faces_per_frame;
+            const int dim = F.mock_dimension;
+            xc.real_models = fake_real;
+            app.face_indexer = std::make_unique<FaceIndexer>(xc, *app.face_index, *app.disp_src,
+                [fake_real](std::string&) {
+#ifdef ARGUS_TEST_BACKENDS
+                    if (fake_real) return std::shared_ptr<FaceDetector>(std::make_shared<TestOnlyFakeRealDetector>());
+#endif
+                    (void)fake_real; return std::shared_ptr<FaceDetector>(std::make_shared<SyntheticFaceDetector>()); },
+                std::shared_ptr<FaceAligner>(make_similarity_aligner()),
+                [dim, fake_real](std::string&) {
+#ifdef ARGUS_TEST_BACKENDS
+                    if (fake_real) return std::shared_ptr<FaceEmbedder>(std::make_shared<TestOnlyFakeRealEmbedder>(dim));
+#endif
+                    (void)fake_real; return std::shared_ptr<FaceEmbedder>(std::make_shared<MockFaceEmbedder>(dim)); });
+            app.face_indexer->start();
+            app.face_reason = fake_real ? "TEST-ONLY fake-real backend (synthetic models that identify as real; for the approval tests)" : "SYNTHETIC test pipeline (marker-frame detector + mock embedder): not a face-recognition model";
+            std::fprintf(stderr, "vm_api_server: face search enabled with the SYNTHETIC mock backend (live_scan=%d)\n", F.live_scan);
+        }
+#ifdef ARGUS_FACE_MODELS
+        else if (app.face_backend == "rknn" || app.face_backend == "rknn-yunet") {     // real models: loaded lazily on first use / first frame, own RKNN contexts, never Argus' context. "rknn-yunet" = YuNet 2026may FP16 (640x384, symmetric 12 px padding of 640x360 display frames) + SFace FP16; "rknn" = RetinaFace + SFace
+            FaceIndexerConfig xc; xc.live_scan = F.live_scan; xc.session_filter = F.session_filter; xc.session_prefixes = F.session_prefixes; xc.approved_detector_sha256 = F.approved_detector_sha256; xc.approved_embedder_sha256 = F.approved_embedder_sha256; xc.max_model_load_attempts = F.max_model_load_attempts; xc.model_load_backoff_ms = F.model_load_backoff_ms; xc.frames_per_minute = F.frames_per_minute; xc.queue_depth = F.queue_depth; xc.max_backfill_frames = F.max_backfill_frames; xc.max_pending_per_session = F.max_pending_per_session; xc.max_tracked_sessions = F.max_tracked_sessions; xc.stale_ttl_s = F.stale_ttl_s; xc.discovery_interval_ms = F.discovery_interval_ms; xc.discover_batch = F.discover_batch; xc.legacy_newest_first_scan = F.legacy_newest_first_scan; xc.slow_frame_ms = F.slow_frame_ms; xc.discovery_floor_lag_s = F.discovery_floor_lag_s; xc.discovery_overlap_s = F.discovery_overlap_s;
+            xc.backfill_pause_ms = F.backfill_pause_ms; xc.housekeeping_interval_s = F.housekeeping_interval_s; xc.idle_unload_s = F.idle_unload_s; xc.max_attempts = F.max_attempts; xc.vacuum_min_interval_s = F.vacuum_min_interval_s; xc.vacuum_min_free_ratio = F.vacuum_min_free_ratio; xc.vacuum_min_free_bytes = F.vacuum_min_free_mb << 20;
+            xc.quality.min_face_px = F.min_face_px; xc.quality.min_det_score = F.min_det_score; xc.quality.min_sharpness = F.min_sharpness; xc.quality.max_faces_per_frame = F.max_faces_per_frame;
+            xc.real_models = true;                       // nothing is read or loaded while allow_real_biometrics is false
+            const std::string base = app.base_dir;
+            auto resolve = [base](const std::string& p) { return p.rfind('/', 0) == 0 || base.empty() ? p : base + "/" + p; };
+            const std::string dpath = resolve(F.detector_model), epath = resolve(F.embedder_model);
+            const int dcore = F.detector_npu_core, ecore = F.embedder_npu_core;
+            const auto dappr = F.approved_detector_sha256, eappr = F.approved_embedder_sha256;
+            const bool use_yunet = app.face_backend == "rknn-yunet";
+            RetinaDetectorConfig rc; rc.mode = F.detector_mode == "tiles" ? RetinaDetectorConfig::Mode::Tiles : RetinaDetectorConfig::Mode::Whole; rc.tile_overlap = F.tile_overlap; rc.swap_rb = F.detector_channel_order == "bgr";
+            app.face_indexer = std::make_unique<FaceIndexer>(xc, *app.face_index, *app.disp_src,
+                [dpath, dcore, dappr, rc, use_yunet](std::string& why) -> std::shared_ptr<FaceDetector> {
+                    if (use_yunet) {       // same hash gate (before rknn_init), same NPU core pinning, fixed 640x384 model; Weston 640x360 frames are centred with 12 px zero bars as validated in Stage B
+                        auto y = std::make_shared<argus_faces::RknnYuNetRunner>(argus_faces::RknnOptions{dpath, dcore, dappr});
+                        if (!y->init()) { why = "YuNet failed to load: " + y->last_error(); return nullptr; }
+                        return std::make_shared<YuNetFaceDetector>(y, YuNetDecodeConfig{}, false, YuNetPad::Symmetric);
+                    }
+                    auto r = std::make_shared<argus_faces::RknnRetinaRunner>(argus_faces::RknnOptions{dpath, dcore, dappr});
+                    if (!r->init()) { why = "RetinaFace failed to load: " + r->last_error(); return nullptr; }
+                    return std::make_shared<RetinaFaceDetector>(r, rc);
+                },
+                std::shared_ptr<FaceAligner>(make_similarity_aligner()),
+                [epath, ecore, eappr](std::string& why) -> std::shared_ptr<FaceEmbedder> {
+                    auto r = std::make_shared<argus_faces::RknnSFaceRunner>(argus_faces::RknnOptions{epath, ecore, eappr});
+                    if (!r->init()) { why = "SFace failed to load: " + r->last_error(); return nullptr; }
+                    return std::make_shared<SFaceEmbedder>(r);
+                });
+            app.face_indexer->start();
+            app.face_reason = use_yunet ? "real RKNN backend (YuNet 2026may + SFace 2021dec, FP16); models are loaded lazily; real face embeddings are persisted only if allow_real_biometrics is true and both file hashes are approved" : "real RKNN backend (RetinaFace + SFace); models are loaded lazily; real face embeddings are persisted only if allow_real_biometrics is true";
+            std::fprintf(stderr, "vm_api_server: face search enabled with the RKNN backend (detector=%s embedder=%s mode=%s allow_real_biometrics=%d)\n", dpath.c_str(), epath.c_str(), F.detector_mode.c_str(), F.allow_real_biometrics);
+        }
+#endif
+#ifdef ARGUS_FACE_ONNX_HOST
+        // HOST-ONLY real-model backend (option ENABLE_FACE_ONNX_HOST, never in a player package): YuNet + SFace ONNX graphs through OpenCV dnn. Same gates as "rknn": nothing is read or loaded while
+        // allow_real_biometrics is false, the file hash is checked against approved_*_sha256 BEFORE the graph is parsed, real and mock embeddings live in different model spaces (faces.db).
+        else if (app.face_backend == "onnx-host") {
+            FaceIndexerConfig xc; xc.live_scan = F.live_scan; xc.session_filter = F.session_filter; xc.session_prefixes = F.session_prefixes; xc.approved_detector_sha256 = F.approved_detector_sha256; xc.approved_embedder_sha256 = F.approved_embedder_sha256; xc.max_model_load_attempts = F.max_model_load_attempts; xc.model_load_backoff_ms = F.model_load_backoff_ms; xc.frames_per_minute = F.frames_per_minute; xc.queue_depth = F.queue_depth; xc.max_backfill_frames = F.max_backfill_frames; xc.max_pending_per_session = F.max_pending_per_session; xc.max_tracked_sessions = F.max_tracked_sessions; xc.stale_ttl_s = F.stale_ttl_s; xc.discovery_interval_ms = F.discovery_interval_ms; xc.discover_batch = F.discover_batch; xc.legacy_newest_first_scan = F.legacy_newest_first_scan; xc.slow_frame_ms = F.slow_frame_ms; xc.discovery_floor_lag_s = F.discovery_floor_lag_s; xc.discovery_overlap_s = F.discovery_overlap_s;
+            xc.backfill_pause_ms = F.backfill_pause_ms; xc.housekeeping_interval_s = F.housekeeping_interval_s; xc.idle_unload_s = F.idle_unload_s; xc.max_attempts = F.max_attempts; xc.vacuum_min_interval_s = F.vacuum_min_interval_s; xc.vacuum_min_free_ratio = F.vacuum_min_free_ratio; xc.vacuum_min_free_bytes = F.vacuum_min_free_mb << 20;
+            xc.quality.min_face_px = F.min_face_px; xc.quality.min_det_score = F.min_det_score; xc.quality.min_sharpness = F.min_sharpness; xc.quality.max_faces_per_frame = F.max_faces_per_frame;
+            xc.real_models = true;
+            const std::string base = app.base_dir;
+            auto resolve = [base](const std::string& p) { return p.rfind('/', 0) == 0 || base.empty() ? p : base + "/" + p; };
+            const std::string dpath = resolve(F.detector_model), epath = resolve(F.embedder_model);
+            auto ends_onnx = [](const std::string& p) { return p.size() > 5 && p.compare(p.size() - 5, 5, ".onnx") == 0; };
+            struct stat sd{}, se{};
+            if (!ends_onnx(dpath) || !ends_onnx(epath)) {
+                app.face_reason = "onnx-host backend refused: visual_memory.faces.detector_model and embedder_model must name .onnx files (the defaults are the RKNN models); no model is loaded";
+                std::fprintf(stderr, "vm_api_server: face search: %s\n", app.face_reason.c_str());
+            } else if (::stat(dpath.c_str(), &sd) != 0 || ::stat(epath.c_str(), &se) != 0) {
+                app.face_reason = std::string("onnx-host backend refused: model file not found (") + (::stat(dpath.c_str(), &sd) != 0 ? dpath : epath) + "); no model is loaded";
+                std::fprintf(stderr, "vm_api_server: face search: %s\n", app.face_reason.c_str());
+            } else {
+                const auto dappr = F.approved_detector_sha256, eappr = F.approved_embedder_sha256;
+                app.face_indexer = std::make_unique<FaceIndexer>(xc, *app.face_index, *app.disp_src,
+                    [dpath, dappr](std::string& why) -> std::shared_ptr<FaceDetector> {
+                        auto r = std::make_shared<argus_faces::OnnxHostYuNetRunner>(argus_faces::OnnxHostOptions{dpath, dappr, 640, 640});
+                        if (!r->init()) { why = "YuNet failed to load: " + r->last_error(); return nullptr; }
+                        return std::make_shared<YuNetFaceDetector>(r);
+                    },
+                    std::shared_ptr<FaceAligner>(make_similarity_aligner()),
+                    [epath, eappr](std::string& why) -> std::shared_ptr<FaceEmbedder> {
+                        auto r = std::make_shared<argus_faces::OnnxHostSFaceRunner>(argus_faces::OnnxHostOptions{epath, eappr, 112, 112});
+                        if (!r->init()) { why = "SFace failed to load: " + r->last_error(); return nullptr; }
+                        return std::make_shared<SFaceEmbedder>(r);
+                    });
+                app.face_indexer->start();
+                app.face_reason = "HOST real ONNX backend (YuNet + SFace through OpenCV dnn); models are loaded lazily; real face embeddings are persisted only if allow_real_biometrics is true and both file hashes are approved";
+                std::fprintf(stderr, "vm_api_server: face search enabled with the HOST ONNX backend (detector=%s embedder=%s allow_real_biometrics=%d)\n", dpath.c_str(), epath.c_str(), F.allow_real_biometrics);
+            }
+        }
+#endif
+        else {
+            app.face_reason = "face models are not available in this build (backend '" + app.face_backend + "'; the real backend needs ENABLE_FACE_MODELS and an approved SFace model; 'onnx-host' needs a host build with ENABLE_FACE_ONNX_HOST); see docs/FACE_SEARCH_MODELS.md";
+            std::fprintf(stderr, "vm_api_server: face search: %s\n", app.face_reason.c_str());
         }
     }
 
@@ -1903,12 +2662,13 @@ int main(int argc, char** argv) {
     ::close(ls);
     janitor.join();
     if (app.indexer) app.indexer->stop();                                   // an in-flight frame finishes; nothing is left half-written
+    if (app.face_indexer) app.face_indexer->stop();
     if (app.pop) app.pop->stop();
     if (app.display) app.display->stop();
     if (app.bridge) app.bridge->stop();
     for (int i = 0; i < 50 && g_conn.load() > 0; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
     if (g_reexec.load()) {                                                  // new configuration: start again from scratch with the same arguments
-        app.indexer.reset(); app.ix_cam_src.reset(); app.disp_src.reset(); app.ix_objects.reset(); app.ix_reader.reset(); app.pop.reset(); app.display.reset(); app.bridge.reset();
+        app.face_indexer.reset(); app.face_index.reset(); app.indexer.reset(); app.ix_cam_src.reset(); app.disp_src.reset(); app.ix_objects.reset(); app.ix_reader.reset(); app.pop.reset(); app.display.reset(); app.bridge.reset();
         std::vector<char*> av; for (int i = 0; i < argc; ++i) av.push_back(argv[i]); av.push_back(nullptr);
         ::execv("/proc/self/exe", av.data());
         std::perror("vm_api_server: re-exec failed");

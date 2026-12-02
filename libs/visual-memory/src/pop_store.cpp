@@ -1156,6 +1156,55 @@ std::vector<DisplayFrameRef> PopStore::display_frames_between(int64_t from_utc_m
     return v;
 }
 
+std::vector<DisplayFrameRef> PopStore::display_frames_scoped(int64_t from_utc_ms, int64_t to_utc_ms, const std::vector<std::string>* prefixes, int limit, bool* truncated) {
+    std::vector<DisplayFrameRef> v;
+    if (truncated) *truncated = false;
+    std::vector<std::string> pf;                                               // usable prefixes only (an empty entry would match everything)
+    if (prefixes) for (const auto& p : *prefixes) if (!p.empty()) pf.push_back(p);
+    if (prefixes && pf.empty()) return v;                                      // a scope that lists nothing admits nothing
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    if (!impl_->db || !impl_->v2) return v;
+    limit = std::clamp(limit, 1, 5000);
+    auto upper = [](std::string p) -> std::string {                            // smallest string greater than every string that starts with p ("" = no bound)
+        while (!p.empty() && static_cast<unsigned char>(p.back()) == 0xFF) p.pop_back();
+        if (p.empty()) return std::string();
+        p.back() = static_cast<char>(static_cast<unsigned char>(p.back()) + 1); return p;
+    };
+    const bool hh = impl_->hist;
+    auto run = [&](bool hist_src) {
+        const char* tc = hist_src ? "h.utc_ms" : "e.utc_ms"; const char* sc = hist_src ? "h.session_id" : "e.session_id";
+        std::string sql = std::string(hist_src ? kDispHistSel : kDispEvSel) + " AND " + tc + ">=? AND " + tc + "<=?";
+        std::vector<std::string> binds;
+        if (prefixes) {
+            sql += " AND (";
+            for (size_t i = 0; i < pf.size(); ++i) {
+                const std::string hi = upper(pf[i]);
+                sql += std::string(i ? " OR " : "") + "(" + sc + ">=?" + (hi.empty() ? "" : std::string(" AND ") + sc + "<?") + ")";
+                binds.push_back(pf[i]); if (!hi.empty()) binds.push_back(hi);
+            }
+            sql += ")";
+        }
+        if (!hist_src && hh) sql += " AND NOT EXISTS(SELECT 1 FROM display_history_frames x WHERE x.evidence_id=e.evidence_id)";
+        sql += std::string(" ORDER BY ") + tc + (hist_src ? ",h.frame_id" : ",e.evidence_id") + " LIMIT ?;";
+        Stmt q(impl_->db, sql);
+        if (!q) return;
+        int i = 1; sqlite3_bind_int64(q.s, i++, from_utc_ms); sqlite3_bind_int64(q.s, i++, to_utc_ms);
+        for (const auto& b : binds) q.text(i++, b);
+        sqlite3_bind_int(q.s, i, limit + 1);
+        while (sqlite3_step(q.s) == SQLITE_ROW) v.push_back(row_dfr(q.s));
+    };
+    if (hh) run(true);
+    run(false);
+    std::sort(v.begin(), v.end(), [](const DisplayFrameRef& a, const DisplayFrameRef& b) {
+        if (a.utc_ms != b.utc_ms) return a.utc_ms < b.utc_ms;
+        if (a.kind == "verification_checkpoint" != (b.kind == "verification_checkpoint")) return a.kind != "verification_checkpoint";
+        const int64_t ia = a.frame_id ? a.frame_id : a.evidence_id, ib = b.frame_id ? b.frame_id : b.evidence_id;
+        return ia < ib;
+    });
+    if (static_cast<int>(v.size()) > limit) { v.resize(limit); if (truncated) *truncated = true; }
+    return v;
+}
+
 std::vector<FrameSim> PopStore::expected_similarity(const std::string& session_id, const std::vector<FrameSimQuery>& qs) {
     std::vector<FrameSim> out(qs.size());
     std::lock_guard<std::mutex> lk(impl_->mu);
@@ -1427,6 +1476,119 @@ bool PopStore::search_evidence(EmbeddingProvider& provider, const std::vector<ui
     out.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     out.scan_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t_embedded).count();
     return true;
+}
+
+
+// ---- session-scoped media lifecycle ---------------------------------------------------------------------------------------------------
+bool PopStore::session_media_inventory(const std::string& sid, SessionMediaInventory& out) {
+    out = SessionMediaInventory{};
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    if (!impl_->db) return false;
+    out.open = true;
+    sqlite3* db = impl_->db;
+    {
+        Stmt q(db, "SELECT state,end_reason,start_utc_ms,end_utc_ms FROM playback_sessions WHERE session_id=?;");
+        if (q) { q.text(1, sid); if (sqlite3_step(q.s) == SQLITE_ROW) { out.session_known = true; out.state = col_text(q.s, 0); out.end_reason = col_text(q.s, 1); out.start_utc_ms = sqlite3_column_int64(q.s, 2); out.end_utc_ms = sqlite3_column_int64(q.s, 3); } }
+    }
+    {
+        Stmt q(db, "SELECT 1 FROM playback_verifications WHERE session_id=?;");
+        if (q) { q.text(1, sid); out.has_verification = sqlite3_step(q.s) == SQLITE_ROW; }
+    }
+    {
+        Stmt q(db, "SELECT evidence_id,path,bytes,image_available,embedded,utc_ms,status FROM display_capture_evidence WHERE session_id=? AND capture_method='resilience_grpc' ORDER BY idx;");
+        if (q) { q.text(1, sid); while (sqlite3_step(q.s) == SQLITE_ROW) {
+            SessionMediaRow r; r.kind = "checkpoint"; r.id = sqlite3_column_int64(q.s, 0); r.path = col_text(q.s, 1); r.bytes = static_cast<uint64_t>(sqlite3_column_int64(q.s, 2));
+            r.image_available = sqlite3_column_int(q.s, 3) != 0; r.embedded = sqlite3_column_int(q.s, 4) != 0; r.utc_ms = sqlite3_column_int64(q.s, 5); r.status = col_text(q.s, 6); out.checkpoints.push_back(std::move(r)); } }
+    }
+    if (impl_->hist) {
+        Stmt q(db, "SELECT frame_id,COALESCE(evidence_id,0),path,bytes,image_available,embedded,utc_ms,status FROM display_history_frames WHERE session_id=? ORDER BY sec_idx;");
+        if (q) { q.text(1, sid); while (sqlite3_step(q.s) == SQLITE_ROW) {
+            SessionMediaRow r; r.kind = "history"; r.id = sqlite3_column_int64(q.s, 0); r.linked_evidence_id = sqlite3_column_int64(q.s, 1); r.path = col_text(q.s, 2);
+            r.bytes = static_cast<uint64_t>(sqlite3_column_int64(q.s, 3)); r.image_available = sqlite3_column_int(q.s, 4) != 0; r.embedded = sqlite3_column_int(q.s, 5) != 0;
+            r.utc_ms = sqlite3_column_int64(q.s, 6); r.status = col_text(q.s, 7); out.history.push_back(std::move(r)); } }
+        Stmt f(db, "SELECT COUNT(*) FROM display_history_frames h JOIN display_capture_evidence e ON e.evidence_id=h.evidence_id WHERE e.session_id=? AND h.session_id<>?;");
+        if (f) { f.text(1, sid); f.text(2, sid); if (sqlite3_step(f.s) == SQLITE_ROW) out.foreign_history_refs = static_cast<uint64_t>(sqlite3_column_int64(f.s, 0)); }
+    }
+    return true;
+}
+
+bool PopStore::purge_session_media(const std::string& sid, const SessionMediaPurgeOptions& opt, SessionMediaPurgeResult& out) {
+    out = SessionMediaPurgeResult{};
+    if (sid.empty() || sid.size() > 64) { out.error = "invalid session id"; return false; }
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    if (!impl_->db) { out.error = "store not open"; return false; }
+    if (!opt.history_rows && !opt.checkpoint_images) { out.ok = true; return true; }
+    sqlite3* db = impl_->db;
+    std::string e;
+    if (!impl_->exec("BEGIN IMMEDIATE;", e)) { out.error = e; return false; }
+    auto fail = [&](const std::string& why) { std::string e2; impl_->exec("ROLLBACK;", e2); out = SessionMediaPurgeResult{}; out.error = why; return false; };
+    auto count = [&](const char* sql, const std::string& a, int64_t b = -1, const std::string& c2 = std::string()) -> int64_t {
+        Stmt q(db, sql); if (!q) return -1;
+        int i = 1; if (!a.empty()) q.text(i++, a); if (b >= 0) sqlite3_bind_int64(q.s, i++, b); if (!c2.empty()) q.text(i++, c2);
+        return sqlite3_step(q.s) == SQLITE_ROW ? sqlite3_column_int64(q.s, 0) : -1;
+    };
+    if (opt.history_rows && impl_->hist) {
+        struct H { int64_t id; std::string path; bool avail; uint64_t bytes; };
+        std::vector<H> rows;
+        { Stmt q(db, "SELECT frame_id,path,image_available,bytes FROM display_history_frames WHERE session_id=?;");
+          if (!q) return fail(sqlite3_errmsg(db));
+          q.text(1, sid); while (sqlite3_step(q.s) == SQLITE_ROW) rows.push_back({sqlite3_column_int64(q.s, 0), col_text(q.s, 1), sqlite3_column_int(q.s, 2) != 0, static_cast<uint64_t>(sqlite3_column_int64(q.s, 3))}); }
+        { Stmt d(db, "DELETE FROM display_history_frames WHERE session_id=?;");
+          if (!d) return fail(sqlite3_errmsg(db));
+          d.text(1, sid); if (sqlite3_step(d.s) != SQLITE_DONE) return fail(std::string("deleting history rows failed: ") + sqlite3_errmsg(db));
+          out.history_rows_removed = static_cast<uint64_t>(sqlite3_changes(db)); }
+        for (const auto& r : rows) {
+            if (r.path.empty() || !r.avail) continue;
+            // the file is released only when no other retained row names it (history rows own their file unless linked, but check rather than assume)
+            if (count("SELECT COUNT(*) FROM display_history_frames WHERE path=?;", r.path) > 0) continue;
+            if (count("SELECT COUNT(*) FROM display_capture_evidence WHERE path=? AND image_available=1;", r.path) > 0) continue;
+            out.files.push_back(r.path); out.bytes_released += r.bytes; ++out.history_images_removed;
+        }
+    }
+    if (opt.checkpoint_images) {
+        struct E { int64_t id; std::string path; uint64_t bytes; };
+        std::vector<E> rows;
+        { Stmt q(db, "SELECT evidence_id,path,bytes FROM display_capture_evidence WHERE session_id=? AND image_available=1 AND capture_method='resilience_grpc';");
+          if (!q) return fail(sqlite3_errmsg(db));
+          q.text(1, sid); while (sqlite3_step(q.s) == SQLITE_ROW) rows.push_back({sqlite3_column_int64(q.s, 0), col_text(q.s, 1), static_cast<uint64_t>(sqlite3_column_int64(q.s, 2))}); }
+        for (const auto& r : rows) {
+            const bool hist_ref = impl_->hist && count("SELECT COUNT(*) FROM display_history_frames WHERE evidence_id=?;", std::string(), r.id) > 0;
+            const bool path_ref = !r.path.empty() && (count("SELECT COUNT(*) FROM display_history_frames WHERE path=?;", r.path) > 0 ||
+                                                       count("SELECT COUNT(*) FROM display_capture_evidence WHERE path=? AND image_available=1 AND evidence_id<>?;", r.path, r.id) > 0);
+            if (hist_ref || path_ref) { ++out.checkpoint_images_kept_shared; continue; }
+            Stmt u(db, "UPDATE display_capture_evidence SET image_available=0 WHERE evidence_id=?;");
+            if (!u) return fail(sqlite3_errmsg(db));
+            sqlite3_bind_int64(u.s, 1, r.id);
+            if (sqlite3_step(u.s) != SQLITE_DONE) return fail(std::string("releasing a checkpoint image failed: ") + sqlite3_errmsg(db));
+            if (!r.path.empty()) out.files.push_back(r.path);
+            out.bytes_released += r.bytes; ++out.checkpoint_images_released;
+        }
+    }
+    if (opt.dry_run) { std::string e2; impl_->exec("ROLLBACK;", e2); out.ok = true; return true; }
+    if (!impl_->exec("COMMIT;", e)) return fail(e);
+    out.ok = true;
+    return true;
+}
+
+uint64_t PopStore::unlink_media_files(const std::vector<std::string>& rels, uint64_t* skipped) {
+    uint64_t removed = 0;
+    if (skipped) *skipped = 0;
+    std::lock_guard<std::mutex> lk(impl_->mu);
+    if (!impl_->db) return 0;
+    const fs::path root = fs::weakly_canonical(fs::path(impl_->cfg.root_directory));
+    for (const auto& rel : rels) {
+        if (rel.empty()) continue;
+        std::error_code ec;
+        const fs::path full = fs::weakly_canonical(root / rel, ec);
+        if (ec || full.native().compare(0, root.native().size(), root.native()) != 0 || full == root) continue;      // never outside the store root
+        bool referenced = false;
+        { Stmt q(impl_->db, "SELECT 1 FROM display_capture_evidence WHERE path=? AND image_available=1 LIMIT 1;"); if (q) { q.text(1, rel); referenced = sqlite3_step(q.s) == SQLITE_ROW; } }
+        if (!referenced && impl_->hist) { Stmt q(impl_->db, "SELECT 1 FROM display_history_frames WHERE path=? AND image_available=1 LIMIT 1;"); if (q) { q.text(1, rel); referenced = sqlite3_step(q.s) == SQLITE_ROW; } }
+        if (!referenced) { Stmt q(impl_->db, "SELECT 1 FROM media_reference_frames WHERE path=? LIMIT 1;"); if (q) { q.text(1, rel); referenced = sqlite3_step(q.s) == SQLITE_ROW; } }
+        if (referenced) { if (skipped) ++*skipped; continue; }
+        if (fs::remove(full, ec) && !ec) ++removed;
+    }
+    return removed;
 }
 
 // ---- retention --------------------------------------------------------------------------------------------------

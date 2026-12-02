@@ -197,6 +197,24 @@ CMD_ARGS="\$@"
 echo "[\$(date)] Wrapper started. LD_LIBRARY_PATH=\${LD_LIBRARY_PATH}"
 echo "[\$(date)] SOC_HOME=\${SOC_HOME} CMD_ARGS=\${CMD_ARGS}"
 
+# The SD card is mounted ~55-65 s into boot, AFTER the boot-time start hook launched this wrapper. If attention_demo
+# opens /storage/sd/visual-memory/visual_memory.db before the mount, the database is later "moved" under it
+# (SQLITE_READONLY_DBMOVED) and no frame is ever stored. This wrapper runs detached in the background, so waiting
+# here never blocks the start hook (a blocking wait in the hook itself causes a boot loop). Bounded; gives up when
+# the extension is stopped meanwhile (pidfile removed) and then starts anyway after the limit.
+WAIT_I=0
+while [ \$WAIT_I -lt 180 ] && ! grep -q " /storage/sd " /proc/mounts 2>/dev/null; do
+    sleep 1
+    WAIT_I=\$((WAIT_I + 1))
+    [ -f "${PIDFILE}" ] || exit 0
+done
+if grep -q " /storage/sd " /proc/mounts 2>/dev/null; then
+    sleep 2
+    echo "[\$(date)] /storage/sd mounted after \${WAIT_I}s"
+else
+    echo "[\$(date)] /storage/sd not mounted after \${WAIT_I}s, starting anyway"
+fi
+
 cd "\${SOC_HOME}"
 while true; do
     echo "[\$(date)] Starting attention_demo..."
@@ -327,15 +345,28 @@ run_vm_api_server() {
     SOC_NAME=$(get_soc_name)
     SOC_HOME=${SCRIPT_PATH}/${SOC_NAME}
     [ -x "${SOC_HOME}/vm_api_server" ] || return 0
-    local cfg=""
-    for c in /storage/sd/configs/argus-config.json /storage/sd/configs/config.json \
-             "${SOC_HOME}/configs/argus-config.json" "${SOC_HOME}/configs/config.json"; do
-        [ -f "$c" ] && { cfg="$c"; break; }
-    done
-    [ -n "$cfg" ] || return 0
-    echo "Starting vm_api_server (config ${cfg})"
-    start-stop-daemon --start --background --make-pidfile --pidfile ${VM_API_SERVER_PIDFILE} \
-                      --exec ${SOC_HOME}/vm_api_server -- --config "${cfg}" --base-dir "${SOC_HOME}" --port 20310
+    # The SD card is mounted AFTER this start hook runs, so choosing the config (SD argus-config.json >
+    # packaged) and opening faces.db on the card here would race the mount. Never block the boot-time hook
+    # (a blocking wait here put the player in a boot loop): do it from a detached background job that waits
+    # for the card (bounded) and then starts vm_api_server.
+    (
+        i=0
+        while [ $i -lt 300 ] && ! grep -q " /storage/sd " /proc/mounts 2>/dev/null; do
+            sleep 1
+            i=$((i + 1))
+            [ -f "${PIDFILE}" ] || exit 0    # extension was stopped meanwhile
+        done
+        [ -f "${PIDFILE}" ] || exit 0
+        cfg=""
+        for c in /storage/sd/configs/argus-config.json /storage/sd/configs/config.json \
+                 "${SOC_HOME}/configs/argus-config.json" "${SOC_HOME}/configs/config.json"; do
+            [ -f "$c" ] && { cfg="$c"; break; }
+        done
+        [ -n "$cfg" ] || exit 0
+        echo "Starting vm_api_server (config ${cfg}, after ${i}s)"
+        start-stop-daemon --start --background --make-pidfile --pidfile ${VM_API_SERVER_PIDFILE} \
+                          --exec ${SOC_HOME}/vm_api_server -- --config "${cfg}" --base-dir "${SOC_HOME}" --port 20310
+    ) </dev/null >/dev/null 2>&1 &
 }
 
 # One-shot, READ-ONLY probe of the OS rendered-frame service. Runs only when an operator created /storage/sd/display_probe.request (the marker is renamed

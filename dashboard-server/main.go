@@ -43,7 +43,7 @@ func main() {
 
 	// Let config.json (the surface users already edit) drive the ports.
 	// A present, non-zero value there overrides the corresponding flag/default.
-	vmToken := ""
+	vmToken, vmAdminToken := "", ""
 	if *config != "" {
 		if b, err := os.ReadFile(*config); err != nil {
 			log.Printf("dashboard-server: config %q not readable (%v); using flags", *config, err)
@@ -53,6 +53,9 @@ func main() {
 					Port    int    `json:"port"`
 					WsPort  int    `json:"ws_port"`
 					VMToken string `json:"vm_token"`
+					// VMAdminToken guards destructive face-data operations (POST /api/vm/faces/purge). Empty = those operations are refused here. It is a SEPARATE credential from vm_token
+					// (which only identifies a dashboard viewer) and is accepted only in the X-VM-Admin-Token header, never in a cookie.
+					VMAdminToken string `json:"vm_admin_token"`
 				} `json:"dashboard"`
 			}
 			if err := json.Unmarshal(b, &c); err != nil {
@@ -62,6 +65,7 @@ func main() {
 					*port = c.Dashboard.Port
 				}
 				vmToken = c.Dashboard.VMToken
+				vmAdminToken = c.Dashboard.VMAdminToken
 				if c.Dashboard.WsPort > 0 {
 					*wsPort = c.Dashboard.WsPort
 				}
@@ -86,9 +90,9 @@ func main() {
 	}
 
 	// Visual Memory API (read-only gallery + bounded search POSTs).
-	mux.Handle("/api/vm/", newVMHandler(&url.URL{Scheme: "http", Host: *vmUp}, vmToken))
-	mux.Handle("/api/pop/", newVMHandler(&url.URL{Scheme: "http", Host: *vmUp}, vmToken))     // D5 Proof of Play: same policy, same upstream
-	mux.Handle("/api/display/", newVMHandler(&url.URL{Scheme: "http", Host: *vmUp}, vmToken)) // display-output preview (OS rendered frames): GET only, never exposes the OS gRPC socket
+	mux.Handle("/api/vm/", newVMHandler(&url.URL{Scheme: "http", Host: *vmUp}, vmToken, vmAdminToken))
+	mux.Handle("/api/pop/", newVMHandler(&url.URL{Scheme: "http", Host: *vmUp}, vmToken, vmAdminToken))     // D5 Proof of Play: same policy, same upstream
+	mux.Handle("/api/display/", newVMHandler(&url.URL{Scheme: "http", Host: *vmUp}, vmToken, vmAdminToken)) // display-output preview (OS rendered frames): GET only, never exposes the OS gRPC socket
 
 	// Connection hints for the browser so the dashboard is not hard-coded.
 	mux.HandleFunc("/config.json", func(w http.ResponseWriter, r *http.Request) {
@@ -198,6 +202,12 @@ func vmPostAllowed(p string) bool {
 	return strings.HasPrefix(p, "/api/vm/search/") || p == "/api/pop/search/display" || vmSmallBody(p)
 }
 
+// vmAdminHeader carries the administrator credential. It is forwarded upstream (vm_api_server verifies it again: defence in depth), unlike the viewer token.
+const vmAdminHeader = "X-VM-Admin-Token"
+
+// vmAdminRoute: routes that delete data. A viewer token (or no token at all) never reaches them.
+func vmAdminRoute(p string) bool { return p == "/api/vm/faces/purge" }
+
 // vmSmallBody: JSON-only object endpoints (bounded to vmObjMaxBody).
 func vmSmallBody(p string) bool {
 	if p == "/api/vm/objects" || p == "/api/vm/objects/search" || p == "/api/pop/media" || p == "/api/pop/sessions" {
@@ -205,6 +215,12 @@ func vmSmallBody(p string) bool {
 	}
 	// D4 automatic indexing: bounded backfill request and its cancel (small JSON bodies, same-origin only like every POST)
 	if p == "/api/vm/objects/auto/backfill" || p == "/api/vm/objects/auto/backfill/cancel" {
+		return true
+	}
+	// Face Similarity Search (BrightSign display frames only): detect, search, bounded backfill, its cancel and the deletion of face data.
+	// Small JSON bodies, same-origin only like every POST. There is no route that accepts an image upload for faces.
+	switch p {
+	case "/api/vm/faces/detect", "/api/vm/faces/search", "/api/vm/faces/backfill", "/api/vm/faces/backfill/cancel", "/api/vm/faces/purge":
 		return true
 	}
 	// /api/pop/media/{id}/references/build and /api/pop/sessions/{id}/verify (exactly one id segment)
@@ -223,7 +239,7 @@ func vmSmallBody(p string) bool {
 
 // newVMHandler builds the /api/vm/ handler: method/path allow-list, body cap,
 // same-origin check for POST, optional shared-secret token, JSON 502.
-func newVMHandler(target *url.URL, token string) http.Handler {
+func newVMHandler(target *url.URL, token, adminToken string) http.Handler {
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	orig := proxy.Director
 	proxy.Director = func(r *http.Request) {
@@ -299,12 +315,23 @@ func newVMHandler(target *url.URL, token string) http.Handler {
 		case http.MethodPost:
 			if !vmPostAllowed(r.URL.Path) {
 				w.Header().Set("Allow", "GET, HEAD")
-				vmErr(w, 405, "method_not_allowed", "POST is only allowed on /api/vm/search/*, /api/pop/search/display, /api/vm/objects, /api/vm/objects/search, /api/vm/objects/auto/backfill[/cancel] and the /api/pop/ media, sessions and verify routes")
+				vmErr(w, 405, "method_not_allowed", "POST is only allowed on /api/vm/search/*, /api/pop/search/display, /api/vm/objects, /api/vm/objects/search, /api/vm/objects/auto/backfill[/cancel], /api/vm/faces/{detect,search,backfill,backfill/cancel,purge} and the /api/pop/ media, sessions and verify routes")
 				return
 			}
 			if !sameOrigin(r) {
 				vmErr(w, 403, "forbidden", "cross-origin request refused")
 				return
+			}
+			if vmAdminRoute(r.URL.Path) {
+				// A destructive route: needs the viewer credential (below) AND the separate administrator credential. No admin token configured = refused for everybody.
+				if adminToken == "" {
+					vmErr(w, 403, "admin_disabled", "destructive face-data operations are disabled: no administrator credential is configured (dashboard.vm_admin_token)")
+					return
+				}
+				if !tokenEq(r.Header.Get(vmAdminHeader), adminToken) {
+					vmErr(w, 403, "admin_required", "administrator credential required; a confirmation phrase is not an authorisation")
+					return
+				}
 			}
 		default:
 			w.Header().Set("Allow", "GET, HEAD, POST")

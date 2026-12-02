@@ -2,6 +2,7 @@
 // End-to-end VisualMemory behaviour: persistence, restart, backpressure,
 // validation, graceful failure and clean shutdown.
 #include "visualmemory/visual_memory.h"
+#include "visualmemory/search_activity.h"
 #include "file_store.h"
 #include "sqlite_store.h"
 #include "test_util.h"
@@ -205,4 +206,70 @@ TEST(VisualMemory, ExpiredBacklogDoesNotStallIngest) {
     EXPECT_GT(s.commit_delay.count, 0u);
     EXPECT_GT(s.retention_slice.count, 0u);
     vm.stop();
+}
+
+// A search in another process needs the database: the writer skips retention slices while the marker is held and
+// resumes afterwards (the backlog is deferred, not dropped).
+TEST(VisualMemory, RetentionPausesWhileSearchActiveThenResumes) {
+    vmtest::TempDir dir;
+    const int kBacklog = 300;
+    const int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    {
+        detail::FileStore files(dir.str());
+        ASSERT_TRUE(files.init());
+        detail::SqliteStore db;
+        std::string err;
+        ASSERT_TRUE(db.open(dir.str() + "/visual_memory.db", err)) << err;
+        for (int i = 0; i < kBacklog; ++i) {
+            const int64_t cap = now_ms - 100LL * 3600 * 1000 + i;
+            std::string rel = files.make_relative_path("old", cap, i + 1);
+            ASSERT_TRUE(files.write_atomic(rel, std::vector<uint8_t>(64, 0xAB)));
+            detail::InsertRow r;
+            r.source_id = "old"; r.source_type = "file"; r.capture_utc_ms = cap; r.stored_width = 640;
+            r.stored_height = 360; r.pixel_format = "BGR24"; r.relative_jpeg_path = rel;
+            r.jpeg_size_bytes = 64; r.created_utc_ms = cap;
+            ASSERT_GT(db.insert(r), 0);
+        }
+    }
+    const std::string marker = dir.str() + "/search_active";
+    auto cfg = make_config(dir.str());
+    cfg.retention_hours = 48;
+    cfg.retention_slice_deletions = 1;
+    cfg.retention_slice_ms = 1;
+    cfg.search_activity_file = marker;
+    std::unique_ptr<SearchActivityScope> scope = std::make_unique<SearchActivityScope>(marker);   // a search is running
+    ASSERT_TRUE(search_activity_active(marker));
+    VisualMemory vm(cfg);
+    ASSERT_TRUE(vm.start());
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    const uint64_t during_a = vm.stats().retention_deletions;
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    const uint64_t during_b = vm.stats().retention_deletions;
+    EXPECT_EQ(during_a, during_b) << "retention ran while a search was active";
+    EXPECT_LT(during_b, static_cast<uint64_t>(kBacklog));
+
+    scope.reset();                                   // search finished: marker removed
+    EXPECT_FALSE(search_activity_active(marker));
+    ASSERT_TRUE(vmtest::wait_until([&] { auto s = vm.stats(); return !s.retention_pending; }, 20000));
+    EXPECT_EQ(vm.stats().retention_deletions, static_cast<uint64_t>(kBacklog));
+    vm.stop();
+}
+
+TEST(SearchActivity, ScopeCountsAndStaleMarkerIsIgnored) {
+    vmtest::TempDir dir;
+    const std::string marker = dir.str() + "/m";
+    EXPECT_FALSE(search_activity_active(marker));
+    EXPECT_FALSE(search_activity_active(""));
+    {
+        SearchActivityScope a(marker);
+        { SearchActivityScope b(marker); EXPECT_TRUE(search_activity_active(marker)); }
+        EXPECT_TRUE(search_activity_active(marker));     // outer scope still alive
+    }
+    EXPECT_FALSE(std::filesystem::exists(marker));
+    // A marker left behind by a crashed reader stops mattering after the stale limit.
+    { std::ofstream(marker) << "x"; }
+    EXPECT_TRUE(search_activity_active(marker, 60'000));
+    std::this_thread::sleep_for(std::chrono::milliseconds(60));
+    EXPECT_FALSE(search_activity_active(marker, 20));
 }

@@ -21,6 +21,7 @@ namespace visualmemory {
 struct ReaderConfig {
     std::string root_directory;                 // same directory the writer uses (contains visual_memory.db, frames/)
     int         busy_timeout_ms = 3000;         // wait this long for a writer's transaction
+    std::string search_activity_file;           // signal "search running" to the writer (search_activity.h); empty = off
     size_t      max_jpeg_bytes  = 8u * 1024 * 1024;
 };
 

@@ -1,0 +1,324 @@
+{
+ "sqlite_module_version": "3.45.1",
+ "note": "synthetic random vectors; host disk timings are not SD timings; bytes written are device independent",
+ "faces_2000": {
+  "make": {
+   "made_faces": 2000,
+   "sessions": 10,
+   "dim": 128,
+   "seconds": 11.32,
+   "db_bytes": 2220032,
+   "seconds_wall": 11.3
+  },
+  "before": {
+   "faces": 2000,
+   "vector_bytes": 1024000,
+   "db_bytes": 2220032,
+   "pages": 542,
+   "free_pages": 0,
+   "page_size": 4096,
+   "crops": 2000,
+   "suppressed_sessions": 0
+  },
+  "A_dry_run": {
+   "state": "dry_run",
+   "ok": true,
+   "dry_run": true,
+   "ms": 4.1,
+   "op": "p1794954572238-1",
+   "faces": 200,
+   "progress_rows": 200,
+   "crops": 200,
+   "history_rows": 0,
+   "history_own_images": 0,
+   "checkpoint_images": 0,
+   "decisions": {
+    "history": "not_requested",
+    "checkpoints": "not_requested"
+   },
+   "files_unlinked": 0,
+   "verified": false,
+   "vacuum_recommended": false,
+   "bytes_written": 497,
+   "deferred": []
+  },
+  "A_purge": {
+   "state": "complete",
+   "ok": true,
+   "dry_run": false,
+   "ms": 25.1,
+   "op": "p1794954572248-1",
+   "faces": 200,
+   "progress_rows": 200,
+   "crops": 200,
+   "history_rows": 0,
+   "history_own_images": 0,
+   "checkpoint_images": 0,
+   "decisions": {
+    "history": "not_requested",
+    "checkpoints": "not_requested"
+   },
+   "files_unlinked": 0,
+   "verified": true,
+   "vacuum_recommended": false,
+   "bytes_written": 3511264,
+   "deferred": []
+  },
+  "A_after": {
+   "faces": 1800,
+   "vector_bytes": 921600,
+   "db_bytes": 2220032,
+   "pages": 542,
+   "free_pages": 1,
+   "page_size": 4096,
+   "crops": 1800,
+   "suppressed_sessions": 1
+  },
+  "A_residue_scan_after_purge_without_vacuum": true,
+  "A_residue_scan_output_tail": [
+   "PASS no vector fingerprint (200) found in the database file, its journals or the extra paths",
+   "info: free pages in faces.db: 1",
+   "RESULT PURGE INCOMPLETE (1 failing)"
+  ],
+  "A_backup_copy_made_before_the_purge_still_has_the_vectors": true,
+  "B_vacuum_alone": {
+   "ok": true,
+   "vacuumed": true,
+   "ms": 20.8,
+   "bytes_before": 2220032,
+   "bytes_after": 1978368,
+   "bytes_written": 3961648
+  },
+  "C_vacuum_with_traffic": {
+   "ok": true,
+   "vacuumed": true,
+   "ms": 18.0,
+   "bytes_before": 2220032,
+   "bytes_after": 1978368,
+   "bytes_written": 3961648
+  },
+  "C_during_vacuum": {
+   "reader_calls": 30,
+   "reader_max_ms": 18.5,
+   "reader_p95_ms": 0.8,
+   "reader_errors": 0,
+   "writer_ok": 12,
+   "writer_busy_with_50ms_timeout": 0,
+   "writer_max_ms": 19.8
+  },
+  "after_vacuum": {
+   "faces": 1800,
+   "vector_bytes": 921600,
+   "db_bytes": 1978368,
+   "pages": 483,
+   "free_pages": 0,
+   "page_size": 4096,
+   "crops": 1800,
+   "suppressed_sessions": 1
+  }
+ },
+ "faces_20000": {
+  "make": {
+   "made_faces": 20000,
+   "sessions": 10,
+   "dim": 128,
+   "seconds": 114.07,
+   "db_bytes": 21684224,
+   "seconds_wall": 114.1
+  },
+  "before": {
+   "faces": 20000,
+   "vector_bytes": 10240000,
+   "db_bytes": 21684224,
+   "pages": 5294,
+   "free_pages": 0,
+   "page_size": 4096,
+   "crops": 20000,
+   "suppressed_sessions": 0
+  },
+  "A_dry_run": {
+   "state": "dry_run",
+   "ok": true,
+   "dry_run": true,
+   "ms": 18.7,
+   "op": "p1794954687446-1",
+   "faces": 2000,
+   "progress_rows": 2000,
+   "crops": 2000,
+   "history_rows": 0,
+   "history_own_images": 0,
+   "checkpoint_images": 0,
+   "decisions": {
+    "history": "not_requested",
+    "checkpoints": "not_requested"
+   },
+   "files_unlinked": 0,
+   "verified": false,
+   "vacuum_recommended": false,
+   "bytes_written": 501,
+   "deferred": []
+  },
+  "A_purge": {
+   "state": "complete",
+   "ok": true,
+   "dry_run": false,
+   "ms": 164.9,
+   "op": "p1794954687494-1",
+   "faces": 2000,
+   "progress_rows": 2000,
+   "crops": 2000,
+   "history_rows": 0,
+   "history_own_images": 0,
+   "checkpoint_images": 0,
+   "decisions": {
+    "history": "not_requested",
+    "checkpoints": "not_requested"
+   },
+   "files_unlinked": 0,
+   "verified": true,
+   "vacuum_recommended": false,
+   "bytes_written": 34552795,
+   "deferred": []
+  },
+  "A_after": {
+   "faces": 18000,
+   "vector_bytes": 9216000,
+   "db_bytes": 21684224,
+   "pages": 5294,
+   "free_pages": 24,
+   "page_size": 4096,
+   "crops": 18000,
+   "suppressed_sessions": 1
+  },
+  "A_residue_scan_after_purge_without_vacuum": true,
+  "A_residue_scan_output_tail": [
+   "PASS no vector fingerprint (2000) found in the database file, its journals or the extra paths",
+   "info: free pages in faces.db: 24",
+   "RESULT PURGE INCOMPLETE (1 failing)"
+  ],
+  "A_backup_copy_made_before_the_purge_still_has_the_vectors": true,
+  "B_vacuum_alone": {
+   "ok": true,
+   "vacuumed": true,
+   "ms": 118.4,
+   "bytes_before": 21684224,
+   "bytes_after": 18989056,
+   "bytes_written": 57050980
+  },
+  "C_vacuum_with_traffic": {
+   "ok": true,
+   "vacuumed": true,
+   "ms": 112.8,
+   "bytes_before": 21684224,
+   "bytes_after": 18989056,
+   "bytes_written": 57050980
+  },
+  "C_during_vacuum": {
+   "reader_calls": 31,
+   "reader_max_ms": 105.4,
+   "reader_p95_ms": 0.9,
+   "reader_errors": 0,
+   "writer_ok": 13,
+   "writer_busy_with_50ms_timeout": 1,
+   "writer_max_ms": 4.4
+  },
+  "after_vacuum": {
+   "faces": 18000,
+   "vector_bytes": 9216000,
+   "db_bytes": 18989056,
+   "pages": 4636,
+   "free_pages": 0,
+   "page_size": 4096,
+   "crops": 18000,
+   "suppressed_sessions": 1
+  }
+ },
+ "D_residue_matrix_needles_found": [
+  {
+   "journal_mode": "DELETE",
+   "secure_delete": false,
+   "after_insert": {
+    "main": 107,
+    "wal": 0
+   },
+   "after_delete": {
+    "main": 107,
+    "wal": 0
+   },
+   "after_vacuum": {
+    "main": 0,
+    "wal": 0
+   }
+  },
+  {
+   "journal_mode": "DELETE",
+   "secure_delete": true,
+   "after_insert": {
+    "main": 100,
+    "wal": 0
+   },
+   "after_delete": {
+    "main": 0,
+    "wal": 0
+   },
+   "after_vacuum": {
+    "main": 0,
+    "wal": 0
+   }
+  },
+  {
+   "journal_mode": "WAL",
+   "secure_delete": false,
+   "after_insert": {
+    "main": 0,
+    "wal": 107
+   },
+   "after_insert_checkpoint": {
+    "main": 107,
+    "wal": 0
+   },
+   "after_delete": {
+    "main": 107,
+    "wal": 14
+   },
+   "after_delete_checkpoint_truncate": {
+    "main": 107,
+    "wal": 0
+   },
+   "after_vacuum": {
+    "main": 107,
+    "wal": 0
+   }
+  },
+  {
+   "journal_mode": "WAL",
+   "secure_delete": true,
+   "after_insert": {
+    "main": 0,
+    "wal": 100
+   },
+   "after_insert_checkpoint": {
+    "main": 100,
+    "wal": 0
+   },
+   "after_delete": {
+    "main": 100,
+    "wal": 0
+   },
+   "after_delete_checkpoint_truncate": {
+    "main": 0,
+    "wal": 0
+   },
+   "after_vacuum": {
+    "main": 0,
+    "wal": 0
+   }
+  }
+ ],
+ "E_rollback_journal": {
+  "journal_exists_during_txn": true,
+  "journal_needles_during_txn": 100,
+  "journal_exists_after_commit": false,
+  "main_needles_after_commit": 0
+ }
+}

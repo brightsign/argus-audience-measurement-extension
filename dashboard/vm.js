@@ -714,13 +714,16 @@
     E.objSlot = h("div", { hidden: true });
     E.modeFull = h("button", { class: "vm-btn on", type: "button", text: "Full frame search", onclick: () => setSearchMode("frame") });
     E.modeObj = h("button", { class: "vm-btn", type: "button", text: "Object search", onclick: () => setSearchMode("objects") });
+    // Face search exists for the BrightSign display only (persisted Weston/VOP2 frames); choosing it selects that source.
+    E.modeFace = h("button", { class: "vm-btn", type: "button", "data-role": "mode-face", text: "Face search (BrightSign display)", title: "Find visually similar faces in stored BrightSign display frames. The audience camera is never used.", onclick: () => setSearchMode("faces") });
     // Source selector: the audience camera (everything above, unchanged) or the BrightSign display (persisted Proof-of-Play display evidence).
     E.srcCam = h("button", { class: "vm-btn on", type: "button", text: "Audience Camera", onclick: () => setSearchSource("camera") });
     E.srcDisp = h("button", { class: "vm-btn", type: "button", text: "BrightSign Display (Weston/VOP2)", onclick: () => setSearchSource("display") });
-    E.modeRow = h("div", { class: "vm-row", role: "group", "aria-label": "Search mode" }, E.modeFull, E.modeObj);
+    E.modeRow = h("div", { class: "vm-row", role: "group", "aria-label": "Search mode" }, E.modeFull, E.modeObj, E.modeFace);
     E.dispSlot = h("div", { hidden: true });
+    E.faceSlot = h("div", { hidden: true });
     // Source (camera | BrightSign display) and mode (full frame | object) are independent: object search works for both sources and never mixes them.
-    root.append(h("div", { class: "vm-stack" }, h("div", { class: "vm-row", role: "group", "aria-label": "Search source" }, h("b", { text: "Source" }), E.srcCam, E.srcDisp), E.modeRow, E.full, E.objSlot, E.dispSlot));
+    root.append(h("div", { class: "vm-stack" }, h("div", { class: "vm-row", role: "group", "aria-label": "Search source" }, h("b", { text: "Source" }), E.srcCam, E.srcDisp), E.modeRow, E.full, E.objSlot, E.dispSlot, E.faceSlot));
     renderRef();
     onStatus(() => { updateRunBtn(); });
     tz.subs.push(() => refreshTs(root));
@@ -730,22 +733,27 @@
   let searchSource = "camera";
   let searchMode = "frame";
   function applySearchView() {
-    const E = searchEls, disp = searchSource === "display", obj = searchMode === "objects" && !!VMUI.objects;
-    E.full.hidden = disp || obj; E.dispSlot.hidden = !disp || obj; E.objSlot.hidden = !obj;
+    const E = searchEls, disp = searchSource === "display", obj = searchMode === "objects" && !!VMUI.objects, face = searchMode === "faces" && disp && !!VMUI.faces;
+    E.full.hidden = disp || obj; E.dispSlot.hidden = !disp || obj || face; E.objSlot.hidden = !obj; E.faceSlot.hidden = !face;
+    if (face) E.full.hidden = true;
+    E.modeFace.classList.toggle("on", face); E.modeFace.setAttribute("aria-pressed", String(face));
     E.srcCam.classList.toggle("on", !disp); E.srcDisp.classList.toggle("on", disp);
     E.srcCam.setAttribute("aria-pressed", String(!disp)); E.srcDisp.setAttribute("aria-pressed", String(disp));
-    E.modeFull.classList.toggle("on", !obj); E.modeObj.classList.toggle("on", obj);
-    E.modeFull.setAttribute("aria-pressed", String(!obj)); E.modeObj.setAttribute("aria-pressed", String(obj));
-    if (disp && !obj) { if (VMUI.displaySearch) VMUI.displaySearch.mount(E.dispSlot); else E.dispSlot.replaceChildren(h("div", { class: "vm-banner warn", text: "Display search is loading…" })); }
+    E.modeFull.classList.toggle("on", !obj && !face); E.modeObj.classList.toggle("on", obj);
+    E.modeFull.setAttribute("aria-pressed", String(!obj && !face)); E.modeObj.setAttribute("aria-pressed", String(obj));
+    if (face) { VMUI.faces.mountSearch(E.faceSlot); }
+    if (disp && !obj && !face) { if (VMUI.displaySearch) VMUI.displaySearch.mount(E.dispSlot); else E.dispSlot.replaceChildren(h("div", { class: "vm-banner warn", text: "Display search is loading…" })); }
     if (obj) { VMUI.objects.mountSearch(E.objSlot); VMUI.objects.setSource(searchSource); }
   }
   function setSearchSource(src) {
     searchSource = src === "display" ? "display" : "camera";
+    if (searchSource === "camera" && searchMode === "faces") searchMode = "frame";      // there is no face search on the audience camera
     buildSearch();
     applySearchView();
   }
   function setSearchMode(mode) {
     searchMode = mode;                                   // the requested mode survives until objects.js has registered
+    if (mode === "faces") searchSource = "display";      // face search works on BrightSign display frames only
     if (currentView !== "search") { location.hash = "#search"; }
     buildSearch();
     applySearchView();
@@ -882,6 +890,7 @@
     makeTimeFilter, sourceSelect, makeGallery, openDetail, onStatus, pollStatus, refreshTs, tzSubscribe: (f) => tz.subs.push(f),
     showSearchMode: (m) => setSearchMode(m), objects: null, healthPill: evaluate,   // healthPill: the VM status pill logic (also used by the browser tests)
     registerObjects(o) { VMUI.objects = o; if (SR.built) setSearchMode(searchMode); },
+    faces: null, registerFaces(o) { VMUI.faces = o; if (SR.built && searchMode === "faces") setSearchMode("faces"); },
     displaySearch: null, showSearchSource: (m) => setSearchSource(m),
     registerDisplaySearch(o) { VMUI.displaySearch = o; if (SR.built && searchSource === "display") setSearchSource("display"); },
     pop: null,

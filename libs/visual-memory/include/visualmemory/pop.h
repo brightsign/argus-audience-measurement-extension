@@ -298,6 +298,39 @@ struct HistoryStats {
 };
 struct HistoryPruneResult { uint64_t images_removed = 0, rows_removed = 0, bytes_freed = 0; };
 
+// ---- session-scoped media lifecycle (host-side design: docs/FACE_DATA_LIFECYCLE.md) ----
+// Source media of ONE Proof-of-Play session, for an auditable dry run and for an explicit, separately authorised release. A face-embedding purge never calls this.
+struct SessionMediaRow {
+    std::string kind;                         // "history" | "checkpoint"
+    int64_t     id = 0;                       // display_history_frames.frame_id | display_capture_evidence.evidence_id
+    int64_t     linked_evidence_id = 0;       // history rows only: the checkpoint whose JPEG the row reuses (0 = the row owns its file)
+    std::string path;                         // relative to the store root; empty when the row owns no file
+    uint64_t    bytes = 0;
+    bool        image_available = false, embedded = false;
+    int64_t     utc_ms = 0;
+    std::string status;
+};
+struct SessionMediaInventory {
+    bool        open = false, session_known = false;
+    std::string state, end_reason;            // playback_sessions.state: scheduled | running | ended
+    int64_t     start_utc_ms = 0, end_utc_ms = 0;
+    bool        has_verification = false;     // a D5 verdict row exists (never touched by a media release)
+    std::vector<SessionMediaRow> history, checkpoints;
+    uint64_t    foreign_history_refs = 0;     // history rows of OTHER sessions that reuse this session's checkpoint JPEGs
+};
+struct SessionMediaPurgeOptions {
+    bool history_rows = false;                // delete the session's history rows (their own JPEGs, their embeddings); a history row linked to a checkpoint owns no file
+    bool checkpoint_images = false;           // release the session's checkpoint JPEGs (row, hash, vector and verdict stay, like age-based pruning)
+    bool dry_run = false;                     // run exactly the same statements and the same reference rule, then ROLLBACK: exact counts and file list, nothing changed
+};
+struct SessionMediaPurgeResult {
+    bool        ok = false;
+    std::string error;
+    uint64_t    history_rows_removed = 0, history_images_removed = 0, checkpoint_images_released = 0, bytes_released = 0;
+    uint64_t    checkpoint_images_kept_shared = 0;   // NOT released: a retained record still uses the JPEG (reference rule)
+    std::vector<std::string> files;                  // to unlink AFTER the commit (unlink_media_files)
+};
+
 // ---- time-based lookup of stored display-output frames (read-only; no model, no RKNN) -------------------------------------------
 // A "display frame" is a Weston/VOP2 frame (capture_method resilience_grpc) kept either as a Phase 2 history sample or as a D5
 // verification checkpoint that has no history row. A checkpoint that history already links to is reported once, as the history row.
@@ -410,12 +443,23 @@ public:
     bool nearest_display_frame(int64_t utc_ms, int64_t max_diff_ms, const std::string& session_id, NearestDisplayFrame& out);
     std::vector<DisplayFrameRef> display_frames_between(int64_t from_utc_ms, int64_t to_utc_ms, const std::string& session_id, int limit, bool* truncated = nullptr,
                                                         bool newest_first = false);   // newest_first: the LAST `limit` frames of the range, newest first
+    // Like display_frames_between(), OLDEST first, restricted in SQL to frames whose session id starts with one of `prefixes` (nullptr: no restriction; empty list: nothing; a frame without a
+    // session matches only the unrestricted form). The restriction is part of the WHERE clause, so it is applied before `limit`.
+    std::vector<DisplayFrameRef> display_frames_scoped(int64_t from_utc_ms, int64_t to_utc_ms, const std::vector<std::string>* prefixes, int limit, bool* truncated = nullptr);
     std::vector<FrameSim> expected_similarity(const std::string& session_id, const std::vector<FrameSimQuery>& frames);
     // End of a session: records the played media on its rows and removes any frame captured after (end_utc_ms - guard_ms).
     uint64_t history_finalize_session(const std::string& session_id, int64_t end_utc_ms, int guard_ms, const std::string& played_media_id);
     // JPEGs older than jpeg_older_than_ms, and the oldest ones beyond max_bytes, are removed (row and vector stay); rows older than
     // meta_older_than_ms (and the oldest ones beyond max_rows) are deleted completely. 0 disables the respective limit.
     HistoryPruneResult prune_history(int64_t jpeg_older_than_ms, uint64_t max_bytes, int64_t meta_older_than_ms, uint64_t max_rows = 0);   // max_rows bounds the exact-scan size (oldest rows go first)
+
+    bool session_media_inventory(const std::string& session_id, SessionMediaInventory& out);
+    // ONE transaction; on failure nothing is changed. Reference rule: a checkpoint JPEG is released only when no retained history row (of any session) and no other
+    // retained row names the same file. Files are not unlinked here: the caller unlinks them after the commit (journaled), see unlink_media_files().
+    bool purge_session_media(const std::string& session_id, const SessionMediaPurgeOptions& opt, SessionMediaPurgeResult& out);
+    // Unlinks relative paths below the store root. A path that escapes the root, or that a retained row (image_available=1) still names, is NOT removed.
+    // Returns how many files were removed; `skipped_referenced` counts the ones left because a row still names them.
+    uint64_t unlink_media_files(const std::vector<std::string>& relative_paths, uint64_t* skipped_referenced = nullptr);
 
     std::string root() const;
 

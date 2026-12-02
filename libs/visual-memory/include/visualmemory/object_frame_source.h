@@ -36,6 +36,7 @@ struct ObjSrcFrame {
     // ---- display (Proof-of-Play) provenance; empty / -1 for camera frames ----
     std::string session_id, expected_media_id, reported_media_id, capture_method, provenance;
     int64_t     playback_offset_ms = -1;      // relative to the player-reported play start of the session
+    int64_t     linked_evidence_id = 0;       // history frames only: the checkpoint (evidence) whose JPEG this history instant shares (add_history_frame links at insertion); 0 = own picture
     int         time_uncertainty_ms = -1;     // -1: the capture instant has no stated bound
 };
 
@@ -50,6 +51,12 @@ public:
     virtual int  read_jpeg(const std::string& kind, int64_t id, std::vector<uint8_t>& out, std::string& err) = 0;
     // Frames captured strictly after `after_utc_ms`, newest first, at most `limit`; `total` = how many frames match (may be larger).
     virtual std::vector<ObjSrcFrame> list_after(int64_t after_utc_ms, int limit, uint64_t* total) = 0;
+    // SCOPED discovery for the face live scan: frames captured strictly after `after_utc_ms` whose session id starts with one of `prefixes` (nullptr: every session; an empty list
+    // matches nothing; a frame without a session never matches a list), OLDEST first, at most `limit`; `total` = how many matched (may be larger). The restriction is applied BEFORE the
+    // limit, so excluded frames never occupy a candidate slot. The default implementation filters list_after(); DisplayObjectSource does it in SQL.
+    virtual std::vector<ObjSrcFrame> list_scoped_after(int64_t after_utc_ms, const std::vector<std::string>* prefixes, int limit, uint64_t* total);
+    // Capture time of the newest stored frame of ANY session (0 when none): an O(1) lookup used to move the discovery cursor past a long run of excluded frames.
+    virtual int64_t newest_capture_ms();
     // Frames in [start, end) (0 = unbounded), at most `limit`, newest first when `newest_first`.
     virtual std::vector<ObjSrcFrame> list_range(int64_t start_utc_ms, int64_t end_utc_ms, int limit, bool newest_first) = 0;
     // Counts for the dashboard: frames stored / frames whose JPEG is still retained.
@@ -87,6 +94,8 @@ public:
     bool get(const std::string& kind, int64_t id, ObjSrcFrame& out) override;
     int  read_jpeg(const std::string& kind, int64_t id, std::vector<uint8_t>& out, std::string& err) override;
     std::vector<ObjSrcFrame> list_after(int64_t after_utc_ms, int limit, uint64_t* total) override;
+    std::vector<ObjSrcFrame> list_scoped_after(int64_t after_utc_ms, const std::vector<std::string>* prefixes, int limit, uint64_t* total) override;
+    int64_t newest_capture_ms() override;
     std::vector<ObjSrcFrame> list_range(int64_t start_utc_ms, int64_t end_utc_ms, int limit, bool newest_first) override;
     void counts(uint64_t& stored, uint64_t& with_image) override;
 private:

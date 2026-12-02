@@ -467,7 +467,8 @@
   }
 
   // Display frames: choose a Proof-of-Play session, then one of its stored Weston/VOP2 frames (history samples and checkpoints).
-  function pickDisplayFrame() {
+  // `onPick(frame)` receives the chosen display frame ({source_type, kind, id, width, height, capture_utc_ms, source_id, image_available, image_exists}); the default opens the object selector.
+  function pickDisplayFrame(onPick) {
     const grid = h("div", { class: "vm-grid", "data-role": "display-frame-grid" }), msg = h("div", { class: "muted" });
     const sess = h("select", { "aria-label": "Proof-of-Play session", "data-role": "session-filter" }, h("option", { value: "", text: "All sessions (newest frames first)" }));
     let seq = 0;
@@ -480,7 +481,9 @@
       msg.textContent = fr.length ? `${fmtInt(r.data.total)} stored Weston/VOP2 frame${r.data.total === 1 ? "" : "s"}${r.data.total > fr.length ? " (newest " + fr.length + " shown; choose a session to narrow)" : ""}. Frames are stored only during registered Proof-of-Play sessions.`
                               : "No display frames are stored: frames exist only for registered Proof-of-Play sessions (run one under Proof of Play).";
       fr.forEach((f) => grid.append(h("button", { class: "vm-card", type: "button", "data-frame-kind": f.kind, "data-frame-id": String(f.id), disabled: !f.image_available,
-        title: f.image_available ? "Select an object in this frame" : "JPEG expired", onclick: () => { m.close(); openSelector({ source_type: "display", kind: f.kind, id: f.id, width: f.width, height: f.height, capture_utc_ms: f.capture_utc_ms, source_id: "main_display", image_available: f.image_available, image_exists: f.image_available }); } },
+        title: f.image_available ? "Select an object in this frame" : "JPEG expired", onclick: () => { m.close(); const fr = { source_type: "display", kind: f.kind, id: f.id, width: f.width, height: f.height, capture_utc_ms: f.capture_utc_ms, source_id: "main_display", image_available: f.image_available, image_exists: f.image_available,
+          session_id: f.session_id, expected_media_id: f.expected_media_id, reported_media_id: f.reported_media_id, playback_offset_ms: f.playback_offset_ms, time_uncertainty_ms: f.time_uncertainty_ms, session_link: f.session_link };
+          if (onPick) onPick(fr); else openSelector(fr); } },
         h("div", { class: "vm-thumb" }, f.image_available ? U.loadImg(f.image_url, "display frame " + f.id, "thumb", false) : h("span", { class: "vm-empty", text: "JPEG expired" })),
         h("div", { class: "meta" }, U.tsEl(f.capture_utc_ms, "t"), h("span", { class: "muted", text: `${f.kind} #${f.id} · session ${f.session_id}` }),
           h("span", { class: "muted", text: `ad ${f.expected_media_id || DASH}${f.reported_media_id && f.reported_media_id !== f.expected_media_id ? " (player reported " + f.reported_media_id + ")" : ""} · ${isNum(f.playback_offset_ms) ? "+" + fmtDur(f.playback_offset_ms) : "offset ?"}` })))));
@@ -541,6 +544,6 @@
     U.tzSubscribe(() => U.refreshTs(slot));
   }
 
-  window.VMObjects = { openSelector, mountSearch, setSource, searchFromRoi, searchFromRegion, enabled: objEnabled, reload: () => { if (mounted) { loadIndexed(); loadAuto(); } }, _geom: geom };
+  window.VMObjects = { openSelector, pickDisplayFrame, mountSearch, setSource, searchFromRoi, searchFromRegion, enabled: objEnabled, reload: () => { if (mounted) { loadIndexed(); loadAuto(); } }, _geom: geom };
   U.registerObjects(window.VMObjects);
 })();

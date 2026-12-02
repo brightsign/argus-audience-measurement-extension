@@ -1,0 +1,30 @@
+# Host (Ubuntu) build of the face-search tools, with or without the host ONNX backend. Not part of any player build.
+#   cmake -S tests/host/face_onnx_host -B <build> [-DFACE_ONNX_HOST=ON] && cmake --build <build> -j
+# FACE_ONNX_HOST=OFF (default) builds exactly what the existing host tests use (vm_api_server with the test-only fake-real backend, the library suite).
+# FACE_ONNX_HOST=ON additionally compiles src/tools/face_models_onnx_host.cpp (OpenCV dnn) into vm_api_server (backend "onnx-host") and builds face_onnx_host_tests.
+cmake_minimum_required(VERSION 3.16)
+project(vm_face_host CXX C)
+set(CMAKE_CXX_STANDARD 20)
+set(R ${CMAKE_CURRENT_SOURCE_DIR}/../../..)
+option(FACE_ONNX_HOST "compile the host-only ONNX face backend (ENABLE_FACE_ONNX_HOST of the main build)" OFF)
+set(VISUALMEMORY_BUILD_TESTS ON CACHE BOOL "" FORCE)
+set(VISUALMEMORY_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+add_subdirectory(${R}/libs/visual-memory vm)
+find_package(Threads REQUIRED)
+add_executable(vm_api_server ${R}/src/tools/vm_api_server.cpp ${R}/src/tools/pop_service.cpp ${R}/src/display/display_frame_source.cpp ${R}/src/display/bridge_client.cpp)
+target_include_directories(vm_api_server PRIVATE ${R}/src ${R}/include/3rdparty ${R}/include)
+target_link_libraries(vm_api_server PRIVATE visualmemory Threads::Threads)
+target_compile_definitions(vm_api_server PRIVATE ARGUS_TEST_BACKENDS=1)       # host tests only: the fake-real backend
+add_executable(vm_pop_fixture ${R}/src/tools/vm_pop_fixture.cpp)
+target_link_libraries(vm_pop_fixture PRIVATE visualmemory Threads::Threads)
+if(FACE_ONNX_HOST)
+    find_package(OpenCV REQUIRED COMPONENTS core dnn)
+    target_sources(vm_api_server PRIVATE ${R}/src/tools/face_models_onnx_host.cpp)
+    target_include_directories(vm_api_server PRIVATE ${R}/src/tools ${OpenCV_INCLUDE_DIRS})
+    target_compile_definitions(vm_api_server PRIVATE ARGUS_FACE_ONNX_HOST=1)
+    target_link_libraries(vm_api_server PRIVATE opencv_core opencv_dnn)
+    find_package(GTest REQUIRED)
+    add_executable(face_onnx_host_tests ${CMAKE_CURRENT_SOURCE_DIR}/test_face_onnx_host.cpp ${R}/src/tools/face_models_onnx_host.cpp)
+    target_include_directories(face_onnx_host_tests PRIVATE ${R}/src/tools ${R}/libs/visual-memory ${R}/libs/visual-memory/src ${R}/libs/visual-memory/tests ${OpenCV_INCLUDE_DIRS} ${VM_SQLITE_INCLUDE_DIRS} ${VM_TURBOJPEG_INCLUDE_DIRS})
+    target_link_libraries(face_onnx_host_tests PRIVATE visualmemory ${VM_TURBOJPEG_LIBRARIES} ${VM_SQLITE_LIBRARIES} opencv_core opencv_dnn GTest::gtest_main Threads::Threads)
+endif()

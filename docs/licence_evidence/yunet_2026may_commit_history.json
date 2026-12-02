@@ -1,0 +1,9 @@
+[
+ {
+  "sha": "26cc381e4d2594bb9f47a26eb8fd96c94a13660d",
+  "date": "2026-05-22T14:02:30Z",
+  "author_name": "vrooomy",
+  "message": "add dynamic input Face detection model for OpenCV 5.x ORT engine",
+  "url": "https://github.com/opencv/opencv_zoo/commit/26cc381e4d2594bb9f47a26eb8fd96c94a13660d"
+ }
+]

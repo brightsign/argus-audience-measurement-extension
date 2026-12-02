@@ -73,6 +73,7 @@ ObjSrcFrame from_ref(PopStore& s, const DisplayFrameRef& r, std::map<std::string
     f.image_available = r.image_available; f.image_exists = r.image_available; f.sha256 = r.sha256;
     f.session_id = r.session_id; f.capture_method = r.capture_method; f.provenance = r.provenance;
     f.playback_offset_ms = r.actual_offset_ms; f.time_uncertainty_ms = r.uncertainty_ms;
+    f.linked_evidence_id = r.frame_id ? r.evidence_id : 0;           // a history row that reuses a checkpoint's picture carries that checkpoint's id
     const SessionNames n = session_names(s, r.session_id, cache);
     f.expected_media_id = !r.expected_media_id.empty() ? r.expected_media_id : n.expected; f.reported_media_id = n.reported;
     return f;
@@ -130,6 +131,32 @@ std::vector<ObjSrcFrame> DisplayObjectSource::list_after(int64_t after_utc_ms, i
     std::map<std::string, SessionNames> cache; std::vector<ObjSrcFrame> v;
     for (const auto& r : refs) { if (static_cast<int>(v.size()) >= limit) break; v.push_back(from_ref(s_, r, cache)); }
     if (total) *total = refs.size();
+    return v;
+}
+std::vector<ObjSrcFrame> ObjectFrameSource::list_scoped_after(int64_t after_utc_ms, const std::vector<std::string>* prefixes, int limit, uint64_t* total) {
+    uint64_t t = 0; std::vector<ObjSrcFrame> all = list_after(after_utc_ms, 5000, &t), out;          // newest first, bounded
+    if (total) *total = 0;
+    for (auto it = all.rbegin(); it != all.rend(); ++it) {
+        bool ok = prefixes == nullptr;
+        if (!ok && !it->session_id.empty()) for (const auto& p : *prefixes) if (!p.empty() && it->session_id.compare(0, p.size(), p) == 0) { ok = true; break; }
+        if (!ok) continue;
+        if (static_cast<int>(out.size()) < limit) out.push_back(*it);
+        if (total) ++*total;
+    }
+    return out;
+}
+int64_t ObjectFrameSource::newest_capture_ms() { uint64_t t = 0; const auto v = list_after(0, 1, &t); return v.empty() ? 0 : v.front().capture_utc_ms; }
+int64_t DisplayObjectSource::newest_capture_ms() {
+    bool trunc = false;
+    const auto refs = s_.display_frames_between(0, std::numeric_limits<int64_t>::max() / 4, "", 1, &trunc, /*newest_first=*/true);
+    return refs.empty() ? 0 : refs.front().utc_ms;
+}
+std::vector<ObjSrcFrame> DisplayObjectSource::list_scoped_after(int64_t after_utc_ms, const std::vector<std::string>* prefixes, int limit, uint64_t* total) {
+    bool trunc = false;
+    const auto refs = s_.display_frames_scoped(after_utc_ms + 1, std::numeric_limits<int64_t>::max() / 4, prefixes, std::min(std::max(limit, 1), 5000), &trunc);
+    std::map<std::string, SessionNames> cache; std::vector<ObjSrcFrame> v;
+    for (const auto& r : refs) v.push_back(from_ref(s_, r, cache));
+    if (total) *total = refs.size() + (trunc ? 1 : 0);
     return v;
 }
 std::vector<ObjSrcFrame> DisplayObjectSource::list_range(int64_t start, int64_t end, int limit, bool newest_first) {

@@ -1,0 +1,330 @@
+{
+ "model": "latent person centres, d=16, sigma=1.1, 5 frames per person; SYNTHETIC",
+ "cases": [
+  {
+   "scenario": "homogeneous people (independent centres)",
+   "true_fmr": 0.02,
+   "eval_identities": 10,
+   "replications": 1000,
+   "face_pairs_per_experiment": 1125,
+   "coverage_of_95pct_interval": {
+    "naive_wilson_face_pairs": 0.799,
+    "identity_bootstrap": 0.98
+   },
+   "median_interval_width": {
+    "naive": 0.0165,
+    "boot": 0.0357
+   },
+   "median_design_effect": 5.4,
+   "experiments_with_zero_false_matches": 0,
+   "wrong_claim_rate_given_zero_false_matches": {
+    "naive_3_over_N": null,
+    "identity_pairs_bound": null,
+    "disjoint_pairs_bound": null
+   },
+   "seconds": 3.8
+  },
+  {
+   "scenario": "homogeneous people (independent centres)",
+   "true_fmr": 0.02,
+   "eval_identities": 25,
+   "replications": 400,
+   "face_pairs_per_experiment": 7500,
+   "coverage_of_95pct_interval": {
+    "naive_wilson_face_pairs": 0.785,
+    "identity_bootstrap": 0.993
+   },
+   "median_interval_width": {
+    "naive": 0.0063,
+    "boot": 0.0156
+   },
+   "median_design_effect": 6.2,
+   "experiments_with_zero_false_matches": 0,
+   "wrong_claim_rate_given_zero_false_matches": {
+    "naive_3_over_N": null,
+    "identity_pairs_bound": null,
+    "disjoint_pairs_bound": null
+   },
+   "seconds": 4.1
+  },
+  {
+   "scenario": "homogeneous people (independent centres)",
+   "true_fmr": 0.02,
+   "eval_identities": 60,
+   "replications": 150,
+   "face_pairs_per_experiment": 44250,
+   "coverage_of_95pct_interval": {
+    "naive_wilson_face_pairs": 0.84,
+    "identity_bootstrap": 1.0
+   },
+   "median_interval_width": {
+    "naive": 0.0026,
+    "boot": 0.0067
+   },
+   "median_design_effect": 6.7,
+   "experiments_with_zero_false_matches": 0,
+   "wrong_claim_rate_given_zero_false_matches": {
+    "naive_3_over_N": null,
+    "identity_pairs_bound": null,
+    "disjoint_pairs_bound": null
+   },
+   "seconds": 7.3
+  },
+  {
+   "scenario": "homogeneous people (independent centres)",
+   "true_fmr": 0.002,
+   "eval_identities": 10,
+   "replications": 1000,
+   "face_pairs_per_experiment": 1125,
+   "coverage_of_95pct_interval": {
+    "naive_wilson_face_pairs": 0.951,
+    "identity_bootstrap": 0.875
+   },
+   "median_interval_width": {
+    "naive": 0.006,
+    "boot": 0.0063
+   },
+   "median_design_effect": 2.7,
+   "experiments_with_zero_false_matches": 125,
+   "wrong_claim_rate_given_zero_false_matches": {
+    "naive_3_over_N": 0.0,
+    "identity_pairs_bound": 0.0,
+    "disjoint_pairs_bound": 0.0
+   },
+   "seconds": 3.9
+  },
+  {
+   "scenario": "homogeneous people (independent centres)",
+   "true_fmr": 0.002,
+   "eval_identities": 25,
+   "replications": 400,
+   "face_pairs_per_experiment": 7500,
+   "coverage_of_95pct_interval": {
+    "naive_wilson_face_pairs": 0.892,
+    "identity_bootstrap": 0.985
+   },
+   "median_interval_width": {
+    "naive": 0.002,
+    "boot": 0.0036
+   },
+   "median_design_effect": 3.6,
+   "experiments_with_zero_false_matches": 0,
+   "wrong_claim_rate_given_zero_false_matches": {
+    "naive_3_over_N": null,
+    "identity_pairs_bound": null,
+    "disjoint_pairs_bound": null
+   },
+   "seconds": 4.3
+  },
+  {
+   "scenario": "homogeneous people (independent centres)",
+   "true_fmr": 0.002,
+   "eval_identities": 60,
+   "replications": 150,
+   "face_pairs_per_experiment": 44250,
+   "coverage_of_95pct_interval": {
+    "naive_wilson_face_pairs": 0.907,
+    "identity_bootstrap": 0.993
+   },
+   "median_interval_width": {
+    "naive": 0.0008,
+    "boot": 0.0016
+   },
+   "median_design_effect": 3.8,
+   "experiments_with_zero_false_matches": 0,
+   "wrong_claim_rate_given_zero_false_matches": {
+    "naive_3_over_N": null,
+    "identity_pairs_bound": null,
+    "disjoint_pairs_bound": null
+   },
+   "seconds": 8.0
+  },
+  {
+   "scenario": "grouped people (6 groups share half of their centre: look-alike / demographic structure)",
+   "true_fmr": 0.02,
+   "eval_identities": 10,
+   "replications": 1000,
+   "face_pairs_per_experiment": 1125,
+   "coverage_of_95pct_interval": {
+    "naive_wilson_face_pairs": 0.725,
+    "identity_bootstrap": 0.968
+   },
+   "median_interval_width": {
+    "naive": 0.0161,
+    "boot": 0.0375
+   },
+   "median_design_effect": 5.8,
+   "experiments_with_zero_false_matches": 0,
+   "wrong_claim_rate_given_zero_false_matches": {
+    "naive_3_over_N": null,
+    "identity_pairs_bound": null,
+    "disjoint_pairs_bound": null
+   },
+   "seconds": 5.2
+  },
+  {
+   "scenario": "grouped people (6 groups share half of their centre: look-alike / demographic structure)",
+   "true_fmr": 0.02,
+   "eval_identities": 25,
+   "replications": 400,
+   "face_pairs_per_experiment": 7500,
+   "coverage_of_95pct_interval": {
+    "naive_wilson_face_pairs": 0.64,
+    "identity_bootstrap": 0.963
+   },
+   "median_interval_width": {
+    "naive": 0.0063,
+    "boot": 0.0176
+   },
+   "median_design_effect": 8.3,
+   "experiments_with_zero_false_matches": 0,
+   "wrong_claim_rate_given_zero_false_matches": {
+    "naive_3_over_N": null,
+    "identity_pairs_bound": null,
+    "disjoint_pairs_bound": null
+   },
+   "seconds": 6.5
+  },
+  {
+   "scenario": "grouped people (6 groups share half of their centre: look-alike / demographic structure)",
+   "true_fmr": 0.02,
+   "eval_identities": 60,
+   "replications": 150,
+   "face_pairs_per_experiment": 44250,
+   "coverage_of_95pct_interval": {
+    "naive_wilson_face_pairs": 0.473,
+    "identity_bootstrap": 0.967
+   },
+   "median_interval_width": {
+    "naive": 0.0026,
+    "boot": 0.0091
+   },
+   "median_design_effect": 12.6,
+   "experiments_with_zero_false_matches": 0,
+   "wrong_claim_rate_given_zero_false_matches": {
+    "naive_3_over_N": null,
+    "identity_pairs_bound": null,
+    "disjoint_pairs_bound": null
+   },
+   "seconds": 12.4
+  },
+  {
+   "scenario": "grouped people (6 groups share half of their centre: look-alike / demographic structure)",
+   "true_fmr": 0.002,
+   "eval_identities": 10,
+   "replications": 1000,
+   "face_pairs_per_experiment": 1125,
+   "coverage_of_95pct_interval": {
+    "naive_wilson_face_pairs": 0.941,
+    "identity_bootstrap": 0.83
+   },
+   "median_interval_width": {
+    "naive": 0.006,
+    "boot": 0.0062
+   },
+   "median_design_effect": 2.9,
+   "experiments_with_zero_false_matches": 170,
+   "wrong_claim_rate_given_zero_false_matches": {
+    "naive_3_over_N": 0.0,
+    "identity_pairs_bound": 0.0,
+    "disjoint_pairs_bound": 0.0
+   },
+   "seconds": 5.6
+  },
+  {
+   "scenario": "grouped people (6 groups share half of their centre: look-alike / demographic structure)",
+   "true_fmr": 0.002,
+   "eval_identities": 25,
+   "replications": 400,
+   "face_pairs_per_experiment": 7500,
+   "coverage_of_95pct_interval": {
+    "naive_wilson_face_pairs": 0.858,
+    "identity_bootstrap": 0.978
+   },
+   "median_interval_width": {
+    "naive": 0.002,
+    "boot": 0.0036
+   },
+   "median_design_effect": 3.6,
+   "experiments_with_zero_false_matches": 0,
+   "wrong_claim_rate_given_zero_false_matches": {
+    "naive_3_over_N": null,
+    "identity_pairs_bound": null,
+    "disjoint_pairs_bound": null
+   },
+   "seconds": 5.3
+  },
+  {
+   "scenario": "grouped people (6 groups share half of their centre: look-alike / demographic structure)",
+   "true_fmr": 0.002,
+   "eval_identities": 60,
+   "replications": 150,
+   "face_pairs_per_experiment": 44250,
+   "coverage_of_95pct_interval": {
+    "naive_wilson_face_pairs": 0.74,
+    "identity_bootstrap": 0.967
+   },
+   "median_interval_width": {
+    "naive": 0.0008,
+    "boot": 0.0018
+   },
+   "median_design_effect": 5.0,
+   "experiments_with_zero_false_matches": 0,
+   "wrong_claim_rate_given_zero_false_matches": {
+    "naive_3_over_N": null,
+    "identity_pairs_bound": null,
+    "disjoint_pairs_bound": null
+   },
+   "seconds": 9.4
+  }
+ ],
+ "reach_table": {
+  "target_fmr_0.05": {
+   "identities_needed_identity_pairs_basis": 12,
+   "identities_needed_disjoint_pairs_basis": 118
+  },
+  "target_fmr_0.01": {
+   "identities_needed_identity_pairs_basis": 25,
+   "identities_needed_disjoint_pairs_basis": 598
+  },
+  "target_fmr_0.001": {
+   "identities_needed_identity_pairs_basis": 78,
+   "identities_needed_disjoint_pairs_basis": 5990
+  },
+  "target_fmr_0.0001": {
+   "identities_needed_identity_pairs_basis": 246,
+   "identities_needed_disjoint_pairs_basis": 59912
+  }
+ },
+ "old_claim_for_10_identities_5_frames": {
+  "units": {
+   "identities": 10,
+   "face_pairs_naive": 1100,
+   "identity_pairs": 45,
+   "disjoint_identity_pairs": 5
+  },
+  "naive_face_pairs (anti-conservative, do not quote)": 0.0027196879055249035,
+  "identity_pairs (optimistic)": 0.06440428880778348,
+  "disjoint_identity_pairs (conservative)": 0.4507197283469411
+ },
+ "identification_false_match_probability": {
+  "gallery_100": {
+   "pair_fmr_0.001": 0.0952,
+   "pair_fmr_0.0001": 0.01,
+   "pair_fmr_1e-05": 0.001,
+   "pair_fmr_1e-06": 0.0001
+  },
+  "gallery_1000": {
+   "pair_fmr_0.001": 0.6323,
+   "pair_fmr_0.0001": 0.0952,
+   "pair_fmr_1e-05": 0.01,
+   "pair_fmr_1e-06": 0.001
+  },
+  "gallery_20000": {
+   "pair_fmr_0.001": 1.0,
+   "pair_fmr_0.0001": 0.8647,
+   "pair_fmr_1e-05": 0.1813,
+   "pair_fmr_1e-06": 0.0198
+  }
+ }
+}

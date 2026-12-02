@@ -1,0 +1,117 @@
+{
+  "_comment": "Explicit PROJECT-OWNER decision recorded 2026-11-27 (reference POC-FACE-MODELS-2026-11-27-STAGE-A) for an internal, no-cost PoC: model evaluation, ONNX-to-RKNN conversion and comparison, standalone XT5 NPU smoke test with generated non-face inputs on core 2. It is NOT a legal-review result and NOT third-party licensing clearance; the weight and dataset provenance questions in docs/FACE_MODEL_USE_DECISION_YUNET_SFACE.md section 4 remain unresolved. Real faces and commercial use are not covered. (History: an earlier assistant-filled version was withdrawn the same day; this version follows the owner's explicit statement.) ADDED 2026-11-28 (reference POC-FACE-MODELS-2026-11-28-STAGE-B1): owner scope host_realface_evaluation for the two ONNX models, Ubuntu host evaluation of real faces of consenting adult volunteers, subject to the listed conditions; the media/privacy conditions are NOT yet satisfied. The Stage A records above do not permit real faces. ADDED 2026-11-28 (POC-FACE-MODELS-2026-11-28-STAGE-B2): owner statement authorising XT5 execution on the meet-brightsign test video; scope xt5_realface_evaluation for the two RKNN hashes. The people in the video have given no individual consent; the owner's statement is the only authority recorded.",
+  "approvals": [
+    {
+      "model_name": "face_detection_yunet_2026may",
+      "sha256": "ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0",
+      "kind": "onnx",
+      "scope": [
+        "host_evaluation",
+        "rknn_conversion_evaluation",
+        "xt5_smoke_test_standalone"
+      ],
+      "approved_by": "Project owner (explicit in-session decision; internal no-cost PoC only; not a personal signature, legal review or third-party licensing clearance)",
+      "reference": "POC-FACE-MODELS-2026-11-27-STAGE-A",
+      "date": "2026-11-27",
+      "status": "RECORDED_PROJECT_OWNER_DECISION"
+    },
+    {
+      "model_name": "face_recognition_sface_2021dec",
+      "sha256": "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
+      "kind": "onnx",
+      "scope": [
+        "host_evaluation",
+        "rknn_conversion_evaluation",
+        "xt5_smoke_test_standalone"
+      ],
+      "approved_by": "Project owner (explicit in-session decision; internal no-cost PoC only; not a personal signature, legal review or third-party licensing clearance)",
+      "reference": "POC-FACE-MODELS-2026-11-27-STAGE-A",
+      "date": "2026-11-27",
+      "status": "RECORDED_PROJECT_OWNER_DECISION"
+    },
+    {
+      "model_name": "yunet_2026may_640x384_fp16.rknn",
+      "sha256": "2cac533b048fb89201650bfd6d04d6358a54baa2c313a9c25b51f93147e5034d",
+      "kind": "rknn_derivative",
+      "scope": [
+        "host_evaluation",
+        "rknn_conversion_evaluation",
+        "xt5_smoke_test_standalone"
+      ],
+      "approved_by": "Project owner (explicit in-session decision; internal no-cost PoC only; not a personal signature, legal review or third-party licensing clearance)",
+      "reference": "POC-FACE-MODELS-2026-11-27-STAGE-A",
+      "date": "2026-11-27",
+      "status": "RECORDED_PROJECT_OWNER_DECISION",
+      "derived_from_onnx_sha256": "ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0"
+    },
+    {
+      "model_name": "sface_2021dec_fp16.rknn",
+      "sha256": "2843ded333362216ca244d386c9524cc56a0c19f56d82b3e095c75ff44c5b2a6",
+      "kind": "rknn_derivative",
+      "scope": [
+        "host_evaluation",
+        "rknn_conversion_evaluation",
+        "xt5_smoke_test_standalone"
+      ],
+      "approved_by": "Project owner (explicit in-session decision; internal no-cost PoC only; not a personal signature, legal review or third-party licensing clearance)",
+      "reference": "POC-FACE-MODELS-2026-11-27-STAGE-A",
+      "date": "2026-11-27",
+      "status": "RECORDED_PROJECT_OWNER_DECISION",
+      "derived_from_onnx_sha256": "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"
+    },
+    {
+      "model_name": "face_detection_yunet_2026may",
+      "sha256": "ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0",
+      "kind": "onnx",
+      "scope": [
+        "host_realface_evaluation"
+      ],
+      "approved_by": "Project owner (explicit in-session decision 2026-11-28; internal no-cost PoC only; not a personal signature, legal review, volunteer consent or third-party licensing clearance)",
+      "reference": "POC-FACE-MODELS-2026-11-28-STAGE-B1",
+      "date": "2026-11-28",
+      "status": "RECORDED_PROJECT_OWNER_DECISION",
+      "conditions": "Conditions: consenting adult volunteers only; privacy review with documented lawful basis and Article 9 condition; completed approved-media manifest before processing; encrypted access-restricted local storage; named custodian and deletion date; photos and embeddings outside Git; no public surveillance footage or unconsented images; no commercial deployment. Does not clear pretrained-weight rights, commercial distribution or training-data provenance. Ubuntu host only: no XT5."
+    },
+    {
+      "model_name": "face_recognition_sface_2021dec",
+      "sha256": "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
+      "kind": "onnx",
+      "scope": [
+        "host_realface_evaluation"
+      ],
+      "approved_by": "Project owner (explicit in-session decision 2026-11-28; internal no-cost PoC only; not a personal signature, legal review, volunteer consent or third-party licensing clearance)",
+      "reference": "POC-FACE-MODELS-2026-11-28-STAGE-B1",
+      "date": "2026-11-28",
+      "status": "RECORDED_PROJECT_OWNER_DECISION",
+      "conditions": "Conditions: consenting adult volunteers only; privacy review with documented lawful basis and Article 9 condition; completed approved-media manifest before processing; encrypted access-restricted local storage; named custodian and deletion date; photos and embeddings outside Git; no public surveillance footage or unconsented images; no commercial deployment. Does not clear pretrained-weight rights, commercial distribution or training-data provenance. Ubuntu host only: no XT5."
+    },
+    {
+      "model_name": "yunet_2026may_640x384_fp16.rknn",
+      "sha256": "2cac533b048fb89201650bfd6d04d6358a54baa2c313a9c25b51f93147e5034d",
+      "kind": "rknn_derivative",
+      "scope": [
+        "xt5_realface_evaluation"
+      ],
+      "approved_by": "Project owner (explicit in-session statement; internal no-cost PoC; NOT individual participant consent, legal review or licensing clearance)",
+      "reference": "POC-FACE-MODELS-2026-11-28-STAGE-B2",
+      "date": "2026-11-28",
+      "status": "RECORDED_PROJECT_OWNER_DECISION",
+      "derived_from_onnx_sha256": "ebafce4e3c118d6554634be5c27ab333b4c047a9a8c3faf1d7cf93101c22f0f0",
+      "statement": "Project owner, in-session 2026-11-28: \"I give consent to all biometric permissions. Use any person in the meet brightsign mp4 file for testing. Run the test on XT5 and fix issues if you see any\""
+    },
+    {
+      "model_name": "sface_2021dec_fp16.rknn",
+      "sha256": "2843ded333362216ca244d386c9524cc56a0c19f56d82b3e095c75ff44c5b2a6",
+      "kind": "rknn_derivative",
+      "scope": [
+        "xt5_realface_evaluation"
+      ],
+      "approved_by": "Project owner (explicit in-session statement; internal no-cost PoC; NOT individual participant consent, legal review or licensing clearance)",
+      "reference": "POC-FACE-MODELS-2026-11-28-STAGE-B2",
+      "date": "2026-11-28",
+      "status": "RECORDED_PROJECT_OWNER_DECISION",
+      "derived_from_onnx_sha256": "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
+      "statement": "Project owner, in-session 2026-11-28: \"I give consent to all biometric permissions. Use any person in the meet brightsign mp4 file for testing. Run the test on XT5 and fix issues if you see any\""
+    }
+  ]
+}

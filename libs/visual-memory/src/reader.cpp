@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 #include "visualmemory/reader.h"
+#include "visualmemory/search_activity.h"
 
 #include "embedding_math.h"
 #include "file_store.h"
@@ -253,6 +254,7 @@ int VisualMemoryReader::read_thumbnail(int64_t id, int max_w, std::vector<uint8_
 std::vector<SearchResult> VisualMemoryReader::search_similar(const std::vector<float>& embedding,
                                                              const SearchOptions& o, SearchStatus* status,
                                                              const EmbeddingSpec* query_space) {
+    SearchActivityScope search_active(impl_->cfg.search_activity_file);   // writer pauses retention meanwhile
     const int64_t t0 = steady_now_ns();
     SearchStatus st;
     std::vector<SearchResult> res;
@@ -310,6 +312,7 @@ std::vector<SearchResult> VisualMemoryReader::search_by_jpeg(const std::vector<u
 
 std::vector<SearchResult> VisualMemoryReader::search_by_frame_id(int64_t id, const SearchOptions& o,
                                                                  SearchStatus* status, bool* used_stored) {
+    SearchActivityScope search_active(impl_->cfg.search_activity_file);   // writer pauses retention meanwhile
     const int64_t t0 = steady_now_ns();
     SearchStatus st;
     std::vector<SearchResult> res;

@@ -108,6 +108,7 @@ endif()
 
 # ---- Library target --------------------------------------------------------
 add_library(visualmemory STATIC
+    src/search_activity.cpp
     src/visual_memory.cpp
     src/frame_encoder.cpp
     src/file_store.cpp
@@ -126,6 +127,13 @@ add_library(visualmemory STATIC
     src/object_frame_source.cpp
     src/object_detector.cpp
     src/object_indexer.cpp
+    src/face_interfaces.cpp
+    src/face_index.cpp
+    src/face_pipeline.cpp
+    src/face_indexer.cpp
+    src/session_purge.cpp
+    src/face_models.cpp
+    src/face_yunet.cpp
     src/pop_store.cpp
     src/pop_verify.cpp
 )

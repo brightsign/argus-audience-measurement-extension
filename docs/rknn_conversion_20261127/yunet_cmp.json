@@ -1,0 +1,115 @@
+{
+ "n": 8,
+ "tensors": {
+  "bbox_16": {
+   "max_abs": 0.006381630897521973,
+   "mean_abs": 0.000702026392082189,
+   "cosine_min": 0.9999923602854098,
+   "finite": true,
+   "ok": true
+  },
+  "bbox_32": {
+   "max_abs": 0.013207584619522095,
+   "mean_abs": 0.0021533423316820216,
+   "cosine_min": 0.9999974220912783,
+   "finite": true,
+   "ok": true
+  },
+  "bbox_8": {
+   "max_abs": 0.03267955780029297,
+   "mean_abs": 0.0016856581735434399,
+   "cosine_min": 0.9999905708171942,
+   "finite": true,
+   "ok": true
+  },
+  "cls_16": {
+   "max_abs": 0.0017386078834533691,
+   "mean_abs": 0.00024164506855110326,
+   "cosine_min": 0.9999996207940574,
+   "finite": true,
+   "ok": true
+  },
+  "cls_32": {
+   "max_abs": 0.0020014047622680664,
+   "mean_abs": 0.00030986427639921507,
+   "cosine_min": 0.9999998138776741,
+   "finite": true,
+   "ok": true
+  },
+  "cls_8": {
+   "max_abs": 0.005479037761688232,
+   "mean_abs": 0.0006289709155680612,
+   "cosine_min": 0.999998551564559,
+   "finite": true,
+   "ok": true
+  },
+  "kps_16": {
+   "max_abs": 0.0035663843154907227,
+   "mean_abs": 0.0003465445726760663,
+   "cosine_min": 0.9999990453019291,
+   "finite": true,
+   "ok": true
+  },
+  "kps_32": {
+   "max_abs": 0.05182051658630371,
+   "mean_abs": 0.006093907965308365,
+   "cosine_min": 0.9999931787044414,
+   "finite": true,
+   "ok": true
+  },
+  "kps_8": {
+   "max_abs": 0.03366649150848389,
+   "mean_abs": 0.0018185844958619175,
+   "cosine_min": 0.9999909034473172,
+   "finite": true,
+   "ok": true
+  },
+  "obj_16": {
+   "max_abs": 0.00011119246482849121,
+   "mean_abs": 6.236524010698e-07,
+   "cosine_min": 0.9996175500639992,
+   "finite": true,
+   "ok": true
+  },
+  "obj_32": {
+   "max_abs": 0.0002422034740447998,
+   "mean_abs": 2.627804254492124e-06,
+   "cosine_min": 0.9995833587813745,
+   "finite": true,
+   "ok": true
+  },
+  "obj_8": {
+   "max_abs": 0.00038108229637145996,
+   "mean_abs": 1.9032469329734643e-06,
+   "cosine_min": 0.9996275186241891,
+   "finite": true,
+   "ok": true
+  }
+ },
+ "reference_faces": 0,
+ "matched": 0,
+ "missed": 0,
+ "extra": 0,
+ "box_iou_min": null,
+ "landmark_err_px_max": null,
+ "score_abs_delta_max": null,
+ "checks": {
+  "missed": true,
+  "extra": true,
+  "tensors": true
+ },
+ "ok": true,
+ "thresholds_proposed": {
+  "tensor_cosine_min": 0.999,
+  "sface_sample_cosine_min": 0.999,
+  "sface_pair_sim_max_abs_delta": 0.02,
+  "sface_kendall_tau_min": 0.98,
+  "sface_nn_agreement_min": 1.0,
+  "yunet_missed_faces_max": 0,
+  "yunet_extra_faces_max": 0,
+  "yunet_box_iou_min": 0.9,
+  "yunet_landmark_err_px_max": 2.0,
+  "yunet_score_abs_delta_max": 0.05
+ },
+ "note": "FP16 only; INT8 out of scope until FP16 differences are explained; thresholds are proposals for owner confirmation"
+}

@@ -12,6 +12,7 @@
 #include "search_core.h"
 #include "vector_store.h"
 #include "visualmemory/latency_ring.h"
+#include "visualmemory/search_activity.h"
 
 #include <atomic>
 #include <cmath>
@@ -185,13 +186,17 @@ void VisualMemory::Impl::worker_loop() {
     retention_slice();
 
     for (;;) {
+        // A search in another process needs the database: skip retention slices while it runs (ingest goes on),
+        // then resume; `pending` is untouched, so the backlog is only deferred.
+        const bool search_paused = !cfg.search_activity_file.empty() &&
+            search_activity_active(cfg.search_activity_file, cfg.search_activity_stale_ms);
         OwnedFrame frame;
         {
             std::unique_lock<std::mutex> lk(mu);
             // With retention backlog do not sleep: take a frame if one is waiting, otherwise go straight
             // to the next slice.
-            if (!pending) {
-                cv.wait_for(lk, std::chrono::milliseconds(250), [&] {
+            if (!pending || search_paused) {
+                cv.wait_for(lk, std::chrono::milliseconds(search_paused ? 100 : 250), [&] {
                     return stop_flag.load(std::memory_order_relaxed) || !queue.empty();
                 });
             }
@@ -205,7 +210,7 @@ void VisualMemory::Impl::worker_loop() {
         if (frame.width != 0 || frame.pixel_format == PixelFormat::JPEG)
             process(std::move(frame));
 
-        if (pending || now_steady_ms() - last_retention >= cfg.retention_interval_ms) {
+        if (!search_paused && (pending || now_steady_ms() - last_retention >= cfg.retention_interval_ms)) {
             if (stop_flag.load(std::memory_order_relaxed) && pending) {
                 // shutting down: do not spend time on backlog; drain the queue and exit
             } else {
