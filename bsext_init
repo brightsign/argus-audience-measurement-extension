@@ -110,11 +110,22 @@ detect_video_sources() {
     echo "$DETECTED_SOURCES"
 }
 
+# Print a video source with credentials removed (pen-test D.26.02): the
+# registry value may be an RTSP URL such as rtsp://user:pass@cam/stream.
+# "user:pass@" becomes "***@" and credential-like query values become "***".
+# Matches gst_input_safety::redact_url_credentials() in the C++ code.
+# Use it for anything that is echoed; keep the raw value for functional use.
+redact_url() {
+    printf '%s\n' "$1" | sed -E \
+        -e 's,^([A-Za-z][A-Za-z0-9+.-]*://)[^/?#]*@,\1***@,' \
+        -e 's,([?&](user|username|pass|passwd|password|pwd|token|auth|key|secret|sig|signature)=)[^&#]*,\1***,gI'
+}
+
 # Function to get the video source from registry or default
 get_video_source() {
     local video_source
     video_source=$(registry extension ${DAEMON_NAME}-video-device)
-    echo "Video source from registry: '$video_source'" >&2
+    echo "Video source from registry: '$(redact_url "$video_source")'" >&2
     if [ -z "$video_source" ]; then
         video_source="usb_camera"
     fi
@@ -146,7 +157,7 @@ run_attention_demo() {
     
     # Debug: Show exactly what we're passing to attention_demo
     echo "DEBUG: SOC_HOME = ${SOC_HOME}"
-    echo "DEBUG: Registry video source = $(get_video_source)"
+    echo "DEBUG: Registry video source = $(redact_url "$(get_video_source)")"
     echo "DEBUG: Complete CMD_ARGS = ${CMD_ARGS}"
     echo "DEBUG: About to execute: ${SOC_HOME}/attention_demo ${CMD_ARGS}"
     
@@ -779,7 +790,7 @@ case "$ACTION" in
             echo ""
             echo "The system will automatically select the best source:"
             SELECTED=$(get_video_source)
-            echo "  Selected: $SELECTED"
+            echo "  Selected: $(redact_url "$SELECTED")"
         else
             echo "No video sources detected."
             
