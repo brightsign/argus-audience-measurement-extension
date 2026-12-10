@@ -1,4 +1,5 @@
 #include "input/registry_helper.h"
+#include "input/gst_input_safety.h"
 
 #include <algorithm>
 #include <cctype>
@@ -50,7 +51,7 @@ std::string RegistryHelper::getVideoDevice() {
         return "usb_camera"; // normalize
     }
     if (looksLikeRtsp(low)) {
-        std::printf("DEBUG: Detected as RTSP URL, returning original: '%s'\n", val.c_str());
+        std::printf("DEBUG: Detected as RTSP URL, returning original: '%s'\n", gst_input_safety::redact_url_credentials(val).c_str());
         return val;          // keep original URL
     }
     if (looksLikePath(val)) {

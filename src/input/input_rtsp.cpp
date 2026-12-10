@@ -1,4 +1,5 @@
 #include "input/input_rtsp.h"
+#include "input/gst_input_safety.h"
 #include "metrics/log_global.h"
 #include <atomic>
 #include <thread>
@@ -177,7 +178,16 @@ static void ensure_gstreamer_runtime() {
 // ===============================
 // Build RTSP GStreamer Pipelines
 // ===============================
-static std::vector<std::string> build_rtsp_pipelines(const std::string& url_in) {
+// One candidate pipeline. SECURITY (D.26.02): the URL is deliberately NOT part
+// of `desc`. The description is a fixed template parsed by gst_parse_launch();
+// the camera URL is applied afterwards with g_object_set(src, "location", ...),
+// which treats it as an opaque string, so it can never inject pipeline elements.
+struct RtspPipelineCandidate {
+    std::string url;
+    std::string desc;
+};
+
+static std::vector<RtspPipelineCandidate> build_rtsp_pipelines(const std::string& url_in) {
     auto make_url_variants = [&](const std::string& u) {
         std::vector<std::string> urls;
         urls.push_back(u); // original URL first (e.g., /stream1)
@@ -197,7 +207,7 @@ static std::vector<std::string> build_rtsp_pipelines(const std::string& url_in) 
 
     auto mk = [&](const std::string& url, const char* proto, const char* enc, bool hw_decode, bool scaled_320, bool hw_scale) {
         std::string s =
-            "rtspsrc location=" + url +
+            std::string("rtspsrc") +
             " protocols=" + proto +
             // Phase 2B: Reduced latency from 200ms to 50ms for low-latency operation
             // On local network RTSP cameras, 200ms is excessive - 50ms provides adequate
@@ -241,10 +251,10 @@ static std::vector<std::string> build_rtsp_pipelines(const std::string& url_in) 
              // Still drops old frames (drop=1) to prevent stale data
              "appsink name=mysink caps=video/x-raw,format=NV12 "
              "drop=1 max-buffers=2 enable-last-sample=false sync=false";
-        return s;
+        return RtspPipelineCandidate{url, s};
     };
 
-    std::vector<std::string> p;
+    std::vector<RtspPipelineCandidate> p;
     auto urls = make_url_variants(url_in);
 
     for (const auto& url : urls) {
@@ -288,10 +298,21 @@ public:
             return false;
         }
 
+        // Defence in depth (D.26.02): refuse anything that is not a plain
+        // rtsp:// / rtsps:// URL before it gets anywhere near GStreamer.
+        {
+            std::string why;
+            if (!gst_input_safety::validate_rtsp_url(url, &why)) {
+                LG_ERROR("input_rtsp:rejecting configured RTSP URL: %s\n", why.c_str());
+                return false;
+            }
+        }
+
         auto pipelines = build_rtsp_pipelines(url);
         GError* err = nullptr;
 
-        for (const auto& pipeline_str : pipelines) {
+        for (const auto& cand : pipelines) {
+            const std::string& pipeline_str = cand.desc;
             LG_INFO("input_rtsp:trying pipeline (full): %s\n", pipeline_str.c_str());
 
             // Add delay between attempts to avoid overwhelming camera/network
@@ -316,6 +337,19 @@ public:
                 LG_WARN("input_rtsp:gst_parse_launch warning: %s\n", err->message);
                 g_error_free(err);
                 err = nullptr;
+            }
+
+            // Apply the URL as a property, never via the parser (D.26.02).
+            {
+                GstElement* src = gst_bin_get_by_name(GST_BIN(pipeline_), "src");
+                if (!src) {
+                    LG_ERROR("input_rtsp:rtspsrc 'src' not found in pipeline\n");
+                    gst_object_unref(pipeline_);
+                    pipeline_ = nullptr;
+                    continue;
+                }
+                g_object_set(G_OBJECT(src), "location", cand.url.c_str(), nullptr);
+                gst_object_unref(src);
             }
             
             LG_INFO("input_rtsp:pipeline created successfully, looking for appsink 'mysink'\n");
@@ -577,13 +611,13 @@ bool RtspInputSource::open() noexcept {
   wait_for_network_with_validation(30, 2);
   
   if (!p_->rtsp_helper->open(p_->url, 3000)) {
-    LG_ERROR("input_rtsp:open failed for %s\n", p_->url.c_str());
+    LG_ERROR("input_rtsp:open failed for %s\n", gst_input_safety::redact_url_credentials(p_->url).c_str());
     return false;
   }
 
   // rgb_frame_ is dynamically allocated on first pull_into_rgb call
   p_->opened.store(true, std::memory_order_release);
-  LG_INFO("input_rtsp:open succeeded for %s\n", p_->url.c_str());
+  LG_INFO("input_rtsp:open succeeded for %s\n", gst_input_safety::redact_url_credentials(p_->url).c_str());
   return true;
 }
 

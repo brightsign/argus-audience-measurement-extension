@@ -187,21 +187,6 @@ bool MqttPublisher::publish_telemetry(const TelemetrySnapshot& t) noexcept {
   return true;
 }
 
-std::string MqttPublisher::format_source_position(bool has_source_position,
-                                                  int64_t source_frame_index,
-                                                  double source_pts_ms) {
-  if (!has_source_position) return std::string();
-  char buf[96];
-  if (source_pts_ms > 0.0) {
-    std::snprintf(buf, sizeof(buf), ",\"src_frame\":%lld,\"src_pts_ms\":%.1f",
-                  static_cast<long long>(source_frame_index), source_pts_ms);
-  } else {
-    std::snprintf(buf, sizeof(buf), ",\"src_frame\":%lld",
-                  static_cast<long long>(source_frame_index));
-  }
-  return std::string(buf);
-}
-
 std::string MqttPublisher::make_payload_locked() const {
   // Build v7.1 JSON with full schema
   const int fps = frames_accum_;
@@ -368,3 +353,21 @@ void MqttPublisher::tick_publish() noexcept {
 }
 
 #endif // HAVE_MOSQUITTO
+
+// Pure formatting helper: defined outside the HAVE_MOSQUITTO guard so it is
+// available (and unit-testable) in builds without libmosquitto.
+std::string MqttPublisher::format_source_position(bool has_source_position,
+                                                  int64_t source_frame_index,
+                                                  double source_pts_ms) {
+  if (!has_source_position) return std::string();
+  char buf[96];
+  if (source_pts_ms > 0.0) {
+    std::snprintf(buf, sizeof(buf), ",\"src_frame\":%lld,\"src_pts_ms\":%.1f",
+                  static_cast<long long>(source_frame_index), source_pts_ms);
+  } else {
+    std::snprintf(buf, sizeof(buf), ",\"src_frame\":%lld",
+                  static_cast<long long>(source_frame_index));
+  }
+  return std::string(buf);
+}
+

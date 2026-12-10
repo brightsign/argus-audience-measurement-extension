@@ -91,9 +91,11 @@ func main() {
 
 	mux.Handle("/", http.FileServer(http.Dir(*dir)))
 
-	var handler http.Handler = mux
+	// The dashboard is read-only: refuse every method except GET/HEAD so this
+	// unauthenticated listener can never accept writes (pen-test D.26.02).
+	var handler http.Handler = readOnly(mux)
 	if *debug {
-		handler = logging(mux)
+		handler = logging(handler)
 	}
 
 	srv := &http.Server{
@@ -127,5 +129,17 @@ func logging(next http.Handler) http.Handler {
 		start := time.Now()
 		next.ServeHTTP(w, r)
 		log.Printf("[dash] %s %s (%v)", r.Method, r.URL.Path, time.Since(start))
+	})
+}
+
+// readOnly rejects any request that is not GET or HEAD with 405.
+func readOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		next.ServeHTTP(w, r)
 	})
 }
