@@ -69,3 +69,6 @@ set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS_BACKUP}")
 
 enable_testing()
 add_test(NAME AllUnitTests COMMAND run_all_tests)
+# D.26.02: bsext_init must never print camera credentials (POSIX sh test).
+add_test(NAME BsextInitRedact
+         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/test_bsext_init_redact.sh)
