@@ -1,4 +1,5 @@
 #include <atomic>
+#include "input/gst_input_safety.h"
 #include <csignal>
 #include <chrono>
 #include <cstdio>
@@ -301,7 +302,7 @@ int main(int argc, char** argv) {
         
         // Select input based on input_source field
         if (input_src == "rtsp" && !appcfg.input.rtsp_url.empty()) {
-            LG_INFO("  - Selected RTSP URL: %s", appcfg.input.rtsp_url.c_str());
+            LG_INFO("  - Selected RTSP URL: %s", gst_input_safety::redact_url_credentials(appcfg.input.rtsp_url).c_str());
             effective_input.rtsp_url = appcfg.input.rtsp_url;
             effective_input.rtsp = appcfg.input.rtsp;
             // Clear other inputs to avoid conflicts
@@ -327,7 +328,7 @@ int main(int argc, char** argv) {
             // Selected input not configured, fallback to first available
             LG_WARN("Selected input_source='%s' not configured, falling back to first available", input_src.c_str());
             if (!appcfg.input.rtsp_url.empty()) {
-                LG_INFO("  - Fallback to RTSP URL: %s", appcfg.input.rtsp_url.c_str());
+                LG_INFO("  - Fallback to RTSP URL: %s", gst_input_safety::redact_url_credentials(appcfg.input.rtsp_url).c_str());
                 effective_input.rtsp_url = appcfg.input.rtsp_url;
                 effective_input.rtsp = appcfg.input.rtsp;
             } else if (!appcfg.input.usb_device.empty() || input_src == "usb") {
@@ -343,7 +344,7 @@ int main(int argc, char** argv) {
             } else {
                 // All inputs empty, try registry fallback
                 const std::string choice = RegistryHelper::getVideoDevice();
-                LG_INFO("Config empty, using registry fallback: video-device='%s'", choice.c_str());
+                LG_INFO("Config empty, using registry fallback: video-device='%s'", gst_input_safety::redact_url_credentials(choice).c_str());
                 InputConfig reg_input = make_input_from_registry_value(choice);
                 if (!reg_input.rtsp_url.empty() || !reg_input.usb_device.empty() || !reg_input.file_path.empty()) {
                     effective_input = reg_input;
@@ -355,7 +356,7 @@ int main(int argc, char** argv) {
     } else {
         // Priority setting: "registry" - prefer registry over config.json
         const std::string choice = RegistryHelper::getVideoDevice();
-        LG_INFO("Registry: video-device='%s' (priority='registry')", choice.c_str());
+        LG_INFO("Registry: video-device='%s' (priority='registry')", gst_input_safety::redact_url_credentials(choice).c_str());
         InputConfig reg_input = make_input_from_registry_value(choice);
         if (!reg_input.rtsp_url.empty() || !reg_input.usb_device.empty() || !reg_input.file_path.empty()) {
             effective_input = reg_input;
@@ -364,7 +365,7 @@ int main(int argc, char** argv) {
             if (!appcfg.input.rtsp_url.empty() || !appcfg.input.file_path.empty()) {
                 LG_INFO("Registry empty, using config.json fallback");
                 if (!appcfg.input.rtsp_url.empty()) {
-                    LG_INFO("  - RTSP URL: %s", appcfg.input.rtsp_url.c_str());
+                    LG_INFO("  - RTSP URL: %s", gst_input_safety::redact_url_credentials(appcfg.input.rtsp_url).c_str());
                 } else if (!appcfg.input.file_path.empty()) {
                     LG_INFO("  - File path: %s", appcfg.input.file_path.c_str());
                 }
@@ -505,7 +506,7 @@ int main(int argc, char** argv) {
     }
     LG_INFO("Selected input: usb=%s rtsp=%s file=%s",
             pc.input.usb_device.c_str(),
-            pc.input.rtsp_url.c_str(),
+            gst_input_safety::redact_url_credentials(pc.input.rtsp_url).c_str(),
             pc.input.file_path.c_str());
    
     // ---- MQTT broker is managed by bsext_init (standalone daemon) ----

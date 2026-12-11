@@ -1,4 +1,5 @@
 #include "input/input_from_registry.h"
+#include "input/gst_input_safety.h"
 #include "input/input_factory.h"
 #include "metrics/log_global.h"
 #include <cctype>
@@ -115,11 +116,11 @@ InputConfig make_input_from_registry_value(const std::string& raw) {
 
   // RTSP URL — only set what you actually have
   if (looks_like_rtsp(raw)) {
-    LG_INFO("[make_input_from_registry_value]: Detected RTSP URL: '%s'", raw.c_str());
+    LG_INFO("[make_input_from_registry_value]: Detected RTSP URL: '%s'", gst_input_safety::redact_url_credentials(raw).c_str());
     ic.rtsp_url = raw;
     // If your RtspOptions has latency_ms or transport options, set them here.
     // Otherwise, leave ic.rtsp as defaults.
-    LG_INFO("[make_input_from_registry_value]: Set ic.rtsp_url='%s'", ic.rtsp_url.c_str());
+    LG_INFO("[make_input_from_registry_value]: Set ic.rtsp_url='%s'", gst_input_safety::redact_url_credentials(ic.rtsp_url).c_str());
     return ic;
   }
 

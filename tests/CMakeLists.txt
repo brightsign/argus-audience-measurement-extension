@@ -44,6 +44,7 @@ set(TEST_DEPENDENCIES
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/output/frame_writer.cpp    # Phase 2C: Async frame writer tests
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/output/face_blur.cpp       # Required by frame_writer
     ${CMAKE_CURRENT_SOURCE_DIR}/../src/demo/demo_license_checker.cpp  # Demo mode license checker
+    ${CMAKE_CURRENT_SOURCE_DIR}/../src/input/gst_input_safety.cpp  # D.26.02 pipeline-injection guards
     # Note: Input sources (input_rtsp.cpp, input_usb.cpp, input_file.cpp) are NOT included
     # because they require GStreamer, V4L2, and hardware dependencies not available in x86_64 tests.
     # Input factory tests validate the classification logic (looks_like_rtsp, etc.) only.
@@ -68,3 +69,6 @@ set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS_BACKUP}")
 
 enable_testing()
 add_test(NAME AllUnitTests COMMAND run_all_tests)
+# D.26.02: bsext_init must never print camera credentials (POSIX sh test).
+add_test(NAME BsextInitRedact
+         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/test_bsext_init_redact.sh)

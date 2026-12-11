@@ -28,6 +28,7 @@
 
 #include <rga/rga.h>
 #include <rga/im2d.h>
+#include "input/gst_input_safety.h"
 
 #include "attention.h"
 #include "inference.h"
@@ -131,7 +132,11 @@ public:
     RtspNv12Source() = default;
     ~RtspNv12Source() { close(); }
 
-    bool open(const std::string& pipeline_str, int first_frame_timeout_ms = 3000) {
+    // SECURITY (D.26.02): `pipeline_str` is a fixed template that does not
+    // contain the URL; `location` is applied to the element named "src" with
+    // g_object_set(), so it is never interpreted as pipeline syntax.
+    bool open(const std::string& pipeline_str, const std::string& location,
+              int first_frame_timeout_ms = 3000) {
         close();
         gst_init_once();
 
@@ -141,6 +146,18 @@ public:
             if (err) { fprintf(stderr, "GStreamer parse error: %s\n", err->message); g_error_free(err); }
             else { fprintf(stderr, "GStreamer parse error (unknown)\n"); }
             return false;
+        }
+        if (err) { g_error_free(err); err = nullptr; }
+
+        {
+            GstElement* src = gst_bin_get_by_name(GST_BIN(pipeline_), "src");
+            if (!src) {
+                fprintf(stderr, "rtspsrc 'src' not found in pipeline\n");
+                close();
+                return false;
+            }
+            g_object_set(G_OBJECT(src), "location", location.c_str(), nullptr);
+            gst_object_unref(src);
         }
 
         appsink_ = gst_bin_get_by_name(GST_BIN(pipeline_), "mysink");
@@ -362,7 +379,12 @@ private:
 // Prefer 320x320 scaling before appsink, but appsink itself is lax (NV12 only).
 // Try Tapo substream (/stream2) first for lower resolution.
 // Keep appsink caps NV12 only; let upstream negotiate size.
-static std::vector<std::string> build_rtsp_nv12_pipelines(const std::string& url_in) {
+struct RtspNv12Candidate {
+    std::string url;   // applied with g_object_set, never parsed
+    std::string desc;  // fixed template, contains no user input
+};
+
+static std::vector<RtspNv12Candidate> build_rtsp_nv12_pipelines(const std::string& url_in) {
     auto make_url_variants = [&](const std::string& u) {
         std::vector<std::string> urls;
         urls.push_back(u); // original
@@ -389,7 +411,7 @@ static std::vector<std::string> build_rtsp_nv12_pipelines(const std::string& url
                   bool scaled_320,          // try to scale to 320x320 upstream
                   bool use_hw_scale) {      // rkvideoscale vs videoscale
         std::string s =
-            "rtspsrc location=" + url +
+            std::string("rtspsrc") +
             " protocols=" + proto +
             " latency=150 drop-on-latency=true do-rtsp-keep-alive=true "
             " tcp-timeout=5000000000 timeout=7000000000 "
@@ -428,10 +450,10 @@ static std::vector<std::string> build_rtsp_nv12_pipelines(const std::string& url
              "queue max-size-buffers=2 leaky=downstream ! "
              "appsink name=mysink caps=video/x-raw,format=NV12 "
              "drop=1 max-buffers=1 enable-last-sample=false sync=false";
-        return s;
+        return RtspNv12Candidate{url, s};
     };
 
-    std::vector<std::string> p;
+    std::vector<RtspNv12Candidate> p;
     auto urls = make_url_variants(url_in);
 
     // Build in priority order:
@@ -601,7 +623,7 @@ MLInferenceThread::MLInferenceThread(
         printf("RetinaFace model initialized successfully\n");
     }
 
-    printf("Opening capture from source: %s\n", input_source);
+    printf("Opening capture from source: %s\n", gst_input_safety::redact_url_credentials(input_source).c_str());
     printf("DEBUG: OpenCV version: %s\n", cv::getVersionString().c_str());
     video_source = input_source;
 
@@ -741,11 +763,17 @@ bool MLInferenceThread::acquireSourceLoop(int backoff_ms, int backoff_max_ms) {
             ensure_gstreamer_runtime();
             gst_init_once();
 
-            auto pipelines = build_rtsp_nv12_pipelines(video_source);
+            std::string why;
+            const bool url_ok = gst_input_safety::validate_rtsp_url(video_source, &why);
+            if (!url_ok) {
+                printf("Rejecting configured RTSP URL: %s\n", why.c_str());
+            }
+            auto pipelines = url_ok ? build_rtsp_nv12_pipelines(video_source)
+                                    : std::vector<RtspNv12Candidate>{};
             for (size_t i = 0; i < pipelines.size() && running; ++i) {
-                printf("Trying pipeline %zu/%zu:\n%s\n", i+1, pipelines.size(), pipelines[i].c_str());
+                printf("Trying pipeline %zu/%zu:\n%s\n", i+1, pipelines.size(), pipelines[i].desc.c_str());
                 std::unique_ptr<RtspNv12Source> tmp(new RtspNv12Source());
-                if (tmp->open(pipelines[i], 8000)) {
+                if (tmp->open(pipelines[i].desc, pipelines[i].url, 8000)) {
                     rtsp = std::move(tmp);
                     using_rtsp = true;
                     opened = true;

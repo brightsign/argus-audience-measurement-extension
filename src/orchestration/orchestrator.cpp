@@ -1,4 +1,5 @@
 #include <chrono>
+#include "input/gst_input_safety.h"
 #include <thread>
 #include <iostream>
 #include <unordered_set>
@@ -339,8 +340,10 @@ bool Orchestrator::build_pipeline() noexcept {
     LG_INFO("[orch] Auto-detected device ID: %s\n", device_id_.c_str());
   }
   
-  stream_id_ = cfg_.input.usb_device.empty() ? 
-               cfg_.input.rtsp_url : cfg_.input.usb_device;
+  // Published in every MQTT message ("stream") and logged: never carry
+  // camera credentials (user:pass@ / password= query params) in it.
+  stream_id_ = cfg_.input.usb_device.empty() ?
+               gst_input_safety::redact_url_credentials(cfg_.input.rtsp_url) : cfg_.input.usb_device;
   if (stream_id_.empty() && !cfg_.input.file_path.empty()) {
     stream_id_ = cfg_.input.file_path;
   }
@@ -1156,7 +1159,7 @@ bool Orchestrator::recover_pipeline(int64_t now_ns_val) noexcept {
                                      ? original_input_.rtsp_url
                                      : original_input_.file_path;
         LG_INFO("recover_pipeline:reconnecting original %s source %s\n",
-                orig_kind == SourceKind::RTSP ? "RTSP" : "file", url.c_str());
+                orig_kind == SourceKind::RTSP ? "RTSP" : "file", gst_input_safety::redact_url_credentials(url).c_str());
         // Fall through to the availability check + rebuild below (steps 4-7).
     } else {
     //    For USB/registry-driven sources we consult the registry on every
@@ -1197,14 +1200,14 @@ bool Orchestrator::recover_pipeline(int64_t now_ns_val) noexcept {
     } else if (reg_choice.rfind("rtsp://", 0) == 0) {
         // RTSP URL is directly usable
         candidate_dev = reg_choice;
-        LG_INFO("recover_pipeline:using RTSP stream %s\n", reg_choice.c_str());
+        LG_INFO("recover_pipeline:using RTSP stream %s\n", gst_input_safety::redact_url_credentials(reg_choice).c_str());
     } else if (reg_choice.rfind("http://", 0) == 0 || reg_choice.rfind("https://", 0) == 0) {
         // HTTP stream is also usable
         candidate_dev = reg_choice;
-        LG_INFO("recover_pipeline:using HTTP stream %s\n", reg_choice.c_str());
+        LG_INFO("recover_pipeline:using HTTP stream %s\n", gst_input_safety::redact_url_credentials(reg_choice).c_str());
     } else {
         // Could be file mode, or garbage.
-        LG_WARN("recover_pipeline:unrecognized reg_choice '%s'\n", reg_choice.c_str());
+        LG_WARN("recover_pipeline:unrecognized reg_choice '%s'\n", gst_input_safety::redact_url_credentials(reg_choice).c_str());
         candidate_dev.clear();
     }
 

@@ -284,6 +284,7 @@ add_executable(attention_demo
         # Input module
         src/input/input_factory.cpp
         src/input/input_file.cpp
+        src/input/gst_input_safety.cpp
         src/input/input_from_registry.cpp
         src/input/input_rtsp.cpp
         src/input/input_usb.cpp

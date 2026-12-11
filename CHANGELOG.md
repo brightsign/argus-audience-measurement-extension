@@ -5,6 +5,28 @@ All notable changes to this project are documented here. The format is based on
 follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) (pre-1.0: minor
 versions may include breaking changes).
 
+## [Unreleased]
+
+### Security
+- **Pen-test D.26.02: configuration values could inject GStreamer pipeline
+  syntax** (root file read/write via `input.rtsp_url`). The RTSP pipeline is now a
+  fixed template and the camera URL is applied with
+  `g_object_set(src, "location", ...)`, so it is never parsed as pipeline syntax.
+  As defence in depth, RTSP URLs must be plain `rtsp://`/`rtsps://` URLs without
+  `! " ' \ `` ` `` ;` or whitespace (percent-encode such characters in passwords,
+  e.g. `!` -> `%21`), and file paths may not contain `"`, `\`, `!` or control
+  characters. Rejected values are logged and the input is not opened.
+- **Camera credentials are no longer exposed.** `user:pass@` and credential-like
+  query values (`password=`, `token=`, ...) are replaced with `***` in all
+  `attention_demo` and `bsext_init` log/console output and in the MQTT `stream`
+  field (and therefore the Prometheus `stream` label).
+- **The dashboard server is read-only**: any method other than GET/HEAD returns
+  `405 Method Not Allowed`.
+
+### Fixed
+- The host unit-test build no longer fails to link without libmosquitto
+  (`MqttPublisher::format_source_position` moved outside the `HAVE_MOSQUITTO` guard).
+
 ## [0.7.0] - 2026-10-05
 
 First tagged release.

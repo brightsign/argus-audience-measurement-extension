@@ -1,4 +1,5 @@
 #include "input/input_file.h"
+#include "input/gst_input_safety.h"
 #include "input/media_probe.h"
 #include "metrics/log_global.h"
 #include <opencv2/opencv.hpp>
@@ -42,6 +43,17 @@ bool FileInputSource::open() noexcept {
     return false;
   }
   
+  // SECURITY (D.26.02): the path is placed in gst_parse_launch descriptions
+  // below (and OpenCV's CAP_ANY treats a name containing "!" as a pipeline),
+  // so refuse anything that could change pipeline syntax.
+  {
+    std::string why;
+    if (!gst_input_safety::validate_gst_quoted_path(p_->path, &why)) {
+      LG_ERROR("FileInputSource: rejecting configured file path: %s", why.c_str());
+      return false;
+    }
+  }
+
   LG_INFO("FileInputSource: opening file: %s", p_->path.c_str());
   
   // VideoCaptureAPIs numeric constants (for compatibility with older OpenCV)
