@@ -104,6 +104,8 @@ flowchart LR
 
 **Typical setup:** Mount a camera facing the audience area in front of your digital sign, connect via USB or network, and Argus continuously analyzes the video stream.
 
+**Choosing a camera:** use a UVC (driver-free) USB camera that offers MJPEG at 640×480 and/or 1280×720 at 25–30 fps, such as the Logitech C270 or C920. 1080p, 2K and 4K UVC cameras are also suitable. See **[Camera Requirements](docs/CAMERA-REQUIREMENTS.md)** for the full specification, field-of-view guidance and a datasheet checklist.
+
 ## Key Features
 
 - **Flexible camera support** - USB webcams, RTSP/IP cameras, or video files
@@ -344,7 +346,7 @@ See also **[Deployment in the Build & Installation Guide](docs/BUILD-INSTRUCTION
 | Platform | SoC | NPU | Parallel Models |
 |----------|-----|-----|-----------------|
 | **XT5** | RK3588 | 3-core, 6 TOPS | 2-3 models |
-| **XS156** | RK3576 | 2-core, 4 TOPS | 2 models |
+| **XS156** | RK3576 | 2-core, 6 TOPS | 2 models |
 | **LS5/HS5** | RK3568 | 1-core, 1 TOPS | 1 model |
 
 ## Performance
@@ -368,6 +370,7 @@ Argus uses ByteTrack to maintain stable person IDs across frames. Each tracked p
 |----------|-------------|
 | **[Build & Installation](docs/BUILD-INSTRUCTIONS.md)** | Building, deploying, and installing |
 | **[Configuration Reference](docs/CONFIGURATION.md)** | All configuration options |
+| **[Camera Requirements](docs/CAMERA-REQUIREMENTS.md)** | Which USB/IP cameras to use and how to check them |
 | **[MQTT Integration](docs/INTEGRATION-MQTT.md)** | Real-time data via MQTT |
 | **[MQTT Schema Reference](docs/mqtt-message-format.md)** | Complete v7.0 message format |
 | **[Prometheus & Grafana](docs/prometheus-grafana-setup.md)** | Metrics, dashboards, and alerting |
