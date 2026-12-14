@@ -218,7 +218,9 @@ int main(int argc, char** argv) {
     } else {
     cfg_path = pick_config_path(argc, argv);
     }
-    LG_INFO("Config path selected: %s", cfg_path.c_str());
+    // WARN, not INFO: this runs before the config's log_level is applied, so at
+    // the default (warn) level an INFO line here was always dropped.
+    LG_WARN("Config path selected: %s", cfg_path.c_str());
 
     // Load config
     AppConfig appcfg{};

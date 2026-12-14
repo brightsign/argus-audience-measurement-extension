@@ -26,6 +26,18 @@ versions may include breaking changes).
 ### Fixed
 - The host unit-test build no longer fails to link without libmosquitto
   (`MqttPublisher::format_source_position` moved outside the `HAVE_MOSQUITTO` guard).
+- **The SD card config (`/storage/sd/configs/config.json`) was ignored at boot.**
+  BrightSign OS moves the SD card to `/storage/sd` ~38 s after boot, but the
+  extension started ~31 s after boot, so `attention_demo`, `dashboard-server` and
+  `argus-exporter` ran on the package config until the next restart.
+  When the card is present but not yet mounted, `bsext_init start` now returns
+  immediately and starts the services from a background job once `/storage/sd`
+  is mounted (up to 60 s, then the package config is used; progress in
+  `/tmp/bsext-argus-start.log`). It never waits in the foreground: the OS only
+  mounts the card after extension start-up returns, so a foreground wait stalls
+  the boot. Players without an SD card, and manual restarts, start at once as
+  before. The chosen config path is now logged at WARN, so it appears at the
+  default log level.
 
 ## [0.7.0] - 2026-10-05
 
