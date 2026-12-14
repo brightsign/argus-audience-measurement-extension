@@ -346,6 +346,67 @@ wait_for_port() {
     return 1
 }
 
+# --- SD card readiness -------------------------------------------------------
+# At boot BrightSign OS first mounts the SD card at /storage/sd.fwup (firmware-
+# update check) and only moves it to /storage/sd ~38 s after boot -- and only
+# AFTER extension start-up has returned. Extensions start ~31 s after boot, so
+# attention_demo, dashboard-server and argus-exporter used to miss
+# /storage/sd/configs/config.json and run on the package config until the next
+# restart. do_start therefore defers the service start to a background job when
+# the card is present but not yet mounted. It must never wait in the foreground:
+# that blocks the OS from mounting the card and the player never finishes
+# booting. SD_WAIT_MOUNTS / SD_WAIT_SYSBLOCK exist for
+# tests/test_bsext_init_sd_wait.sh.
+SD_WAIT_PIDFILE="/var/run/bsext-argus-sdwait.pid"
+SD_WAIT_LOG="/tmp/bsext-argus-start.log"
+
+sd_mounted() {
+    grep -qF ' /storage/sd ' "${SD_WAIT_MOUNTS:-/proc/mounts}" 2>/dev/null
+}
+
+sd_card_present() {
+    local t
+    for t in "${SD_WAIT_SYSBLOCK:-/sys/block}"/mmcblk*/device/type; do
+        [ -r "$t" ] && [ "$(cat "$t" 2>/dev/null)" = "SD" ] && return 0
+    done
+    grep -qF ' /storage/sd.fwup ' "${SD_WAIT_MOUNTS:-/proc/mounts}" 2>/dev/null
+}
+
+# True when an SD card is in the player but not (yet) mounted at /storage/sd.
+sd_mount_pending() {
+    sd_card_present && ! sd_mounted
+}
+
+# Block until /storage/sd is mounted (bounded). Only ever called from the
+# background job in do_start, never in the foreground (see above).
+wait_for_sd_mount() {
+    local max=${1:-60} i=0
+    while [ $i -le $max ]; do
+        if sd_mounted; then
+            echo "SD card mounted after ${i}s"
+            return 0
+        fi
+        if ! sd_card_present; then
+            echo "No SD card detected; using package config"
+            return 0
+        fi
+        [ $i -eq $max ] && break
+        i=$((i + 1))
+        sleep 1
+    done
+    echo "WARNING: SD card not mounted after ${max}s; starting with package config" >&2
+    return 1
+}
+
+# Cancel a background start still waiting for the SD card (stop/restart).
+stop_sd_waiter() {
+    if [ -f "${SD_WAIT_PIDFILE}" ]; then
+        local pid=$(cat "${SD_WAIT_PIDFILE}" 2>/dev/null)
+        [ -n "$pid" ] && kill "$pid" 2>/dev/null && echo "  Cancelled pending start (waiting for SD card, PID $pid)"
+        rm -f "${SD_WAIT_PIDFILE}"
+    fi
+}
+
 run_mqtt_broker() {
     echo "run_mqtt_broker called with background=$1"
     local background=$1
@@ -465,6 +526,7 @@ do_start() {
     # CRITICAL: Kill any existing processes before starting new ones
     # This prevents orphaned processes and stale PID files
     echo "Checking for existing processes before starting..."
+    stop_sd_waiter
     if pgrep -f "attention_demo" >/dev/null 2>&1; then
         echo "  Found existing attention_demo process, killing it..."
         pkill -9 -f "attention_demo" 2>/dev/null || true
@@ -503,6 +565,21 @@ do_start() {
     # Setup Argus dashboard for Grafana (if prometheus-grafana-extension is present)
     setup_argus_dashboard
 
+    # Start the services only once /storage/sd is usable (see "SD card
+    # readiness" above). At boot the card is usually still at /storage/sd.fwup:
+    # defer to a detached background job and return at once so the OS can
+    # finish booting and mount it. stdio is redirected so the job does not hold
+    # the caller's pipes open.
+    if sd_mount_pending; then
+        echo "SD card not mounted yet; services will start in the background once it is (log: ${SD_WAIT_LOG})"
+        ( wait_for_sd_mount 60 || true; start_services; rm -f "${SD_WAIT_PIDFILE}" ) </dev/null >"${SD_WAIT_LOG}" 2>&1 &
+        echo $! > "${SD_WAIT_PIDFILE}"
+    else
+        start_services
+    fi
+}
+
+start_services() {
     # Start MQTT broker first (so it's ready when attention_demo starts)
     MQTT_PORT=1883  # default MQTT port
     reg_mqtt_port=$(registry networking bs-mqtt-broker-port)
@@ -572,6 +649,7 @@ do_start() {
 
 do_stop() {
     echo "Stopping ${DAEMON_NAME} services..."
+    stop_sd_waiter
     
     # Stop attention_demo - use multiple methods to ensure it's killed
     echo "Stopping attention_demo..."

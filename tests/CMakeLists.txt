@@ -72,3 +72,6 @@ add_test(NAME AllUnitTests COMMAND run_all_tests)
 # D.26.02: bsext_init must never print camera credentials (POSIX sh test).
 add_test(NAME BsextInitRedact
          COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/test_bsext_init_redact.sh)
+# bsext_init must wait for the SD card (/storage/sd) before starting services.
+add_test(NAME BsextInitSdWait
+         COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/test_bsext_init_sd_wait.sh)
